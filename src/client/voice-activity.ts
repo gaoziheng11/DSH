@@ -10,13 +10,11 @@ interface Events {
 const framesPerSegment = MAX_PCM_BYTES / VAD_FRAME_BYTES
 const overlapFrames = segmentOverlap / VAD_FRAME_BYTES
 const preRollFrames = 6
-const endFrames = 5
 
 export class VoiceActivity {
   private frames: ArrayBuffer[] = []
   private speaking = false
   private positives = 0
-  private negatives = 0
   private newFrames = 0
 
   constructor(private readonly events: Events) {}
@@ -33,9 +31,9 @@ export class VoiceActivity {
       return
     }
     this.newFrames++
-    this.negatives = speech ? 0 : this.negatives + 1
-    if (this.negatives >= endFrames) {
-      if (this.newFrames > this.negatives || this.frames.length === this.newFrames) this.emitSegment()
+    if (!speech) {
+      // Skip a tail made up of the previous segment's overlap and this silent frame.
+      if (this.newFrames > 1) this.emitSegment()
       this.clear()
       this.events.end()
     } else if (this.frames.length === framesPerSegment) {
@@ -50,7 +48,6 @@ export class VoiceActivity {
     this.speaking = false
     this.newFrames = 0
     this.positives = 0
-    this.negatives = 0
   }
 
   private emitSegment() {

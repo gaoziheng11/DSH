@@ -53,21 +53,28 @@ async function checkSegmentation() {
 
   feed(false, 12)
   feed(true, 160)
-  feed(false, 3)
   assert.deepEqual(events, ['start'])
   feed(true, 155)
   assert.deepEqual(events, ['start', 'segment'])
   assert.equal(segments[0].byteLength, 768_000)
-  feed(false, 12)
+  feed(false, 1)
   assert.deepEqual(events, ['start', 'segment', 'segment', 'end'])
   assert.ok(segments[1].byteLength < segments[0].byteLength)
   assert.equal(
     new DataView(segments[0]).getUint32(segments[0].byteLength - 3 * 3072),
     new DataView(segments[1]).getUint32(0),
   )
-  feed(true, 7)
   feed(false, 12)
+  assert.equal(events.length, 4)
+  feed(true, 7)
+  feed(false, 1)
   assert.deepEqual(events.slice(-3), ['start', 'segment', 'end'])
+
+  // Ending immediately after a full segment must not send the overlap again.
+  const last = events.length
+  feed(true, 250)
+  feed(false, 1)
+  assert.deepEqual(events.slice(last), ['start', 'segment', 'end'])
 }
 
 async function checkHost() {
@@ -364,8 +371,8 @@ async function checkListen(baseUrl) {
     }
     assert.ok(voice.some(Boolean), 'Native detector did not recognize Mandarin speech')
     const end = []
-    for (let i = 0; i < 14; i++) end.push(await listen(silence))
-    assert.ok(end.slice(-3).every((value) => !value), 'Native detector did not return to silence')
+    for (let i = 0; i < 4; i++) end.push(await listen(silence))
+    assert.equal(end.at(-1), false, 'Native detector stayed active after 384 ms of silence')
   }
   assert.equal((await fetch(path, { method: 'DELETE', headers })).status, 200)
   assert.equal((await frame(silence, second)).status, 200)

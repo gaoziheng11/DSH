@@ -85,7 +85,7 @@ function detectVoice(audio: string): string {
       threshold: 0.53,
       windowSize: 512,
       minSpeechDuration: 0.16,
-      minSilenceDuration: 0.55,
+      minSilenceDuration: 0.16,
       maxSpeechDuration: 20,
     },
     sampleRate: SAMPLE_RATE,
