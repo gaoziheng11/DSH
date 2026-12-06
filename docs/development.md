@@ -107,7 +107,7 @@ $pluginPackage = (Resolve-Path -LiteralPath '.\dsh-voice-pet-0.7.1.tgz').Path
 & $dshCli plugin --profile desktop add $pluginPackage
 ~~~
 
-上面的 `dsh.cmd` 路径按开发机填写。装好后重新打开 DSH。确认「语音桌宠」出现，模型列表可用，开启连续模式，说两轮，中间等桌宠一次说完、另一次尝试在播报时接话，再核对转写、回答和播报。也可用底部三个设备检查按钮排查 Host、麦克风和扬声器。 [DSH 打包与安装插件](https://deepseek-harness.github.io/deepseek-harness/develop/basic/publish) · [桌面 CLI 及 profile 管理](https://github.com/deepseek-ai/deepseek-harness/blob/master/apps/desktop/README.md)
+上面的 `dsh.cmd` 路径按开发机填写。插件已发布到 npm（<https://www.npmjs.com/package/dsh-voice-pet>），也可以跳过打包，直接执行 `& $dshCli plugin --profile desktop add dsh-voice-pet@0.7.1`。装好后重新打开 DSH。确认「语音桌宠」出现，模型列表可用，开启连续模式，说两轮，中间等桌宠一次说完、另一次尝试在播报时接话，再核对转写、回答和播报。也可用底部三个设备检查按钮排查 Host、麦克风和扬声器。 [DSH 打包与安装插件](https://deepseek-harness.github.io/deepseek-harness/develop/basic/publish) · [桌面 CLI 及 profile 管理](https://github.com/deepseek-ai/deepseek-harness/blob/master/apps/desktop/README.md)
 
 想回到基线时，完全退出 DSH，再用相同命令安装 `dsh-voice-pet-0.1.0.tgz`。Git 中可用 `git show v0.1.0` 查看基线。
 

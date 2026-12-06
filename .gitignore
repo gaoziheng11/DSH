@@ -4,3 +4,7 @@ dist/
 *.log
 .env
 .env.*
+# 账号恢复码、令牌等本地机密不得入库
+npm_recovery_codes.txt
+*recovery*codes*
+.npmrc
