@@ -2,17 +2,17 @@
 
 仓库源码在 `src/`。写的是 TypeScript，构建后 DSH 运行 `dist/` 里的 JavaScript。`.ts` 是普通代码，`.tsx` 可以在函数里写类似 HTML 的 React 界面，`.mjs` 是直接由 Node.js 执行的 JavaScript 模块。
 
-## 先读这五个文件
+## 五个优先看的源码
 
 | 顺序 | 文件 | 阅读时找什么 |
 | --- | --- | --- |
-| 1 | [src/client/VoiceConversation.tsx](src/client/VoiceConversation.tsx) | 从「开始录音」和「结束并发送」两个按钮进去，看 `start` 和 `finish` 如何更新状态、显示回复 |
-| 2 | [src/client/voice-audio.ts](src/client/voice-audio.ts) | 看麦克风如何打开、结束时怎么转换成 PCM，以及模型回复怎样送到扬声器 |
-| 3 | [src/host/voice-routes.ts](src/host/voice-routes.ts) | 看 `turn` 怎样依次执行语音识别、模型对话和语音合成 |
-| 4 | [src/host/speech-worker.ts](src/host/speech-worker.ts) | 看 `transcribe` 和 `speak`。以后修改识别模型、音色或语速，重点看这里 |
-| 5 | [src/host/index.ts](src/host/index.ts) | 看 DSH Host 如何挂载上述接口，以及插件退出时如何清理 |
+| 1 | [src/client/VoiceConversation.tsx](src/client/VoiceConversation.tsx) | 从「开启连续对话」和「开始录音」两个入口，看按钮、状态、设置和字幕怎样连接 |
+| 2 | [src/client/continuous-voice.ts](src/client/continuous-voice.ts) | 看麦克风帧怎样送到人声检测、何时打断播报、何时重新聆听 |
+| 3 | [src/client/voice-activity.ts](src/client/voice-activity.ts) | 看开口、停顿、预录音和长句分段怎样控制 |
+| 4 | [src/host/voice-routes.ts](src/host/voice-routes.ts) | 看 `transcribe` 怎样返回转写，`turn` 怎样调用模型与语音合成 |
+| 5 | [src/host/speech-worker.ts](src/host/speech-worker.ts) | 看人声检测、识别和合成的参数，调整本机语音模型和音色时重点看这里 |
 
-第一次可以只跟踪「结束并发送」。先进入面板的 `finish` 函数，再看客户端音频转码、Host 的 `turn` 和最终的 `play`。设备诊断按钮仍在 [VoicePetPanel.tsx](src/client/VoicePetPanel.tsx)。
+想先了解手动录音，从面板的 `finish` 进入，再看 [voice-audio.ts](src/client/voice-audio.ts) 和 [voice-turn-api.ts](src/client/voice-turn-api.ts)。人格和记忆在 [agent.ts](src/host/agent.ts)。
 
 ## 文件树
 
@@ -26,6 +26,9 @@ dsh_plg/
 ├── package-lock.json
 ├── tsconfig.json
 ├── cordis.patch.yml
+├── assets/
+│   ├── silero_vad.onnx
+│   └── SILERO-VAD-LICENSE
 ├── docs/
 │   └── development.md
 ├── scripts/
@@ -40,13 +43,19 @@ dsh_plg/
     │   ├── VoiceConversation.tsx
     │   ├── SpeechSettings.tsx
     │   ├── audio-check.ts
+    │   ├── continuous-voice.ts
+    │   ├── microphone-worklet.js
     │   ├── panel-api.ts
     │   ├── styles.ts
-    │   └── voice-audio.ts
+    │   ├── voice-activity.ts
+    │   ├── voice-audio.ts
+    │   └── voice-turn-api.ts
     ├── host/
     │   ├── index.ts
     │   ├── agent.ts
     │   ├── deepseek-speech.ts
+    │   ├── http.ts
+    │   ├── listen-routes.ts
     │   ├── model-files.json
     │   ├── speech-process.ts
     │   ├── speech-worker.ts
@@ -68,27 +77,35 @@ dsh_plg/
 | [package-lock.json](package-lock.json) | npm 自动记录实际安装的依赖版本，供别人用 `npm ci` 复现 | 通过 npm 更新依赖时随之提交 |
 | [tsconfig.json](tsconfig.json) | 定义 TypeScript 检查规则和可用 API | 构建目标或语言规则变化时 |
 | [cordis.patch.yml](cordis.patch.yml) | DSH 装配清单，把插件 Host 插入对应 profile 的插件树 | 插件 ID 或宿主装配方式变化时 |
+| [assets/silero_vad.onnx](assets/silero_vad.onnx) | 包内的人声检测模型，用于连续模式 | 升级 Silero 模型版本时 |
+| [assets/SILERO-VAD-LICENSE](assets/SILERO-VAD-LICENSE) | 模型自带的 MIT 许可 | 更换模型来源时 |
 | [docs/development.md](docs/development.md) | 本地开发、真实 DSH 安装联调、故障定位及下一阶段说明 | 联调方式或研发阶段变化时 |
 | [scripts/build.mjs](scripts/build.mjs) | 打包 Host 和客户端。前端包在运行时使用 DSH 提供的 React | 源码入口、产物路径或 DSH 客户端加载方式变化时 |
 | [scripts/setup-models.mjs](scripts/setup-models.mjs) | 下载、校验和解包本机模型 | 更新模型下载流程时 |
 | [scripts/smoke.mjs](scripts/smoke.mjs) | 快速检查 Host 状态路由和卸载、客户端包注册、侧栏点击与面板渲染 | 修改经过这些边界的行为时 |
 | [src/client/index.ts](src/client/index.ts) | DSH 客户端入口，注册侧栏控制和主面板 | 增加面板入口或更改侧栏行为时 |
 | [src/client/VoicePetPanel.tsx](src/client/VoicePetPanel.tsx) | React 面板，渲染按钮、状态和错误，发出 Host 检查请求 | 改用户能看到和点击的内容时 |
-| [src/client/VoiceConversation.tsx](src/client/VoiceConversation.tsx) | 管理模型选择、录音按钮、单轮会话、字幕与播报状态 | 改语音对话流程和交互时 |
+| [src/client/VoiceConversation.tsx](src/client/VoiceConversation.tsx) | 管理模型选择、两种语音模式、设置、字幕与播报状态 | 改语音对话流程和交互时 |
 | [src/client/AgentSettings.tsx](src/client/AgentSettings.tsx) | 编辑、保存或恢复人格提示词 | 改人格设置表单时 |
 | [src/client/SpeechSettings.tsx](src/client/SpeechSettings.tsx) | 本机或云端引擎选择、音色和密钥表单 | 改语音设置项或密钥操作时 |
 | [src/client/panel-api.ts](src/client/panel-api.ts) | 发起面板 JSON 请求并整理人可读的错误 | 改面板的请求错误提示时 |
 | [src/client/styles.ts](src/client/styles.ts) | 面板的色彩、录音控件、气泡和窄窗口布局 | 调整面板视觉与布局时 |
 | [src/client/audio-check.ts](src/client/audio-check.ts) | 请求和释放麦克风，使用 Web Audio 播放本机测试音 | 处理权限、音频设备、采集或输出时 |
+| [src/client/continuous-voice.ts](src/client/continuous-voice.ts) | 连接麦克风、人声判定、分段转写和播放，管理打断及资源释放 | 调整连续模式和打断流程时 |
+| [src/client/microphone-worklet.js](src/client/microphone-worklet.js) | 在浏览器音频线程采样并输出固定大小的 PCM 帧 | 调整实时采样格式时 |
+| [src/client/voice-activity.ts](src/client/voice-activity.ts) | 计算开口、停顿、预录音和长句分段 | 调整结束判定或分段行为时 |
+| [src/client/voice-turn-api.ts](src/client/voice-turn-api.ts) | 调用转写、模型回复和取消接口，并合并分段文字 | 修改识别请求、合并规则或取消交互时 |
 | [src/client/voice-audio.ts](src/client/voice-audio.ts) | 录制音频、生成 PCM 和播放 WAV | 改录音格式、重采样或播放实现时 |
 | [src/host/index.ts](src/host/index.ts) | DSH Host 入口，装配和清理本地 HTTP 路由 | 接会话、模型或其他 Host 功能时 |
 | [src/host/agent.ts](src/host/agent.ts) | 保存人格、组合最近对话并运行一次本机时间工具调用 | 改对话上下文、人格存储或 Agent 工具时 |
 | [src/host/deepseek-speech.ts](src/host/deepseek-speech.ts) | DeepSeek ASR/TTS HTTP 接入和 DSH 凭据引用 | 改云端语音接口、超时或错误信息时 |
+| [src/host/http.ts](src/host/http.ts) | 限制路由请求来源和大小，统一读取请求与发送 JSON | 修改路由请求规则时 |
+| [src/host/listen-routes.ts](src/host/listen-routes.ts) | 提供采样脚本和本机检测接口，维护连续会话的使用权和退出 | 修改连续模式的本机服务时 |
 | [src/host/wave.ts](src/host/wave.ts) | 将 PCM 封装成 WAV，供上传或播报 | 改容器格式时 |
 | [src/host/model-files.json](src/host/model-files.json) | 记录 ASR/TTS 的版本目录、校验值和所需文件 | 更换语音模型时 |
 | [src/host/speech-process.ts](src/host/speech-process.ts) | 启动、复用和取消语音子进程 | 改推理隔离、超时或取消行为时 |
-| [src/host/speech-worker.ts](src/host/speech-worker.ts) | 用 sherpa-onnx 运行本机识别和合成 | 改 ASR/TTS 引擎、参数或音色时 |
-| [src/host/voice-routes.ts](src/host/voice-routes.ts) | 提供模型列表，负责一轮 ASR、LLM、TTS 的调度 | 改模型选择、错误处理或对话顺序时 |
+| [src/host/speech-worker.ts](src/host/speech-worker.ts) | 用 sherpa-onnx 运行人声检测、本机识别和合成 | 改 ASR/TTS 引擎、参数或音色时 |
+| [src/host/voice-routes.ts](src/host/voice-routes.ts) | 提供模型列表、转写、整轮文本、取消、TTS 和 Agent 接口 | 改模型选择、错误处理或对话顺序时 |
 | [src/shared/contract.ts](src/shared/contract.ts) | Host 和客户端共享的常量与接口类型 | 修改双方都要使用的路由或数据字段时 |
 
 ## 自动生成的内容
@@ -101,5 +118,6 @@ dsh_plg/
 | DSH 本机模型目录 | `npm run setup:models` 安装识别和合成模型，并记录标准 Node.js 路径，目录位于 DSH 数据区 |
 | `dist/host.js` | `npm run build` 生成的 Host 插件入口，DSH 的 Node 环境加载它 |
 | `dist/client.js` | `npm run build` 生成的客户端入口，DSH 的客户端模块加载器加载它 |
+| `dist/microphone.js` | `npm run build` 生成的实时麦克风 AudioWorklet 脚本 |
 | `dist/speech-worker.js` | `npm run build` 生成的本机语音推理子进程入口 |
-| `dsh-voice-pet-0.4.0.tgz` | `npm pack` 生成的安装归档，改版本后文件名也会变化 |
+| `dsh-voice-pet-0.5.0.tgz` | `npm pack` 生成的安装归档，改版本后文件名也会变化 |

@@ -1,4 +1,8 @@
-import { MAX_SECONDS, SAMPLE_RATE } from '../shared/contract'
+import { SAMPLE_RATE } from '../shared/contract'
+
+export const microphoneOptions: MediaStreamConstraints = {
+  audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
+}
 
 export interface VoiceAudio {
   finish(): Promise<ArrayBuffer>
@@ -36,7 +40,7 @@ export async function startVoiceAudio(signal: AbortSignal): Promise<VoiceAudio> 
   signal.addEventListener('abort', dispose, { once: true })
 
   try {
-    stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+    stream = await navigator.mediaDevices.getUserMedia(microphoneOptions)
     signal.throwIfAborted()
     recorder = new MediaRecorder(stream)
     const recording = recorder
@@ -62,23 +66,8 @@ export async function startVoiceAudio(signal: AbortSignal): Promise<VoiceAudio> 
         return toPcm(decoded, signal)
       },
       async play(wav) {
-        signal.throwIfAborted()
         await audioReady
-        const bytes = Uint8Array.from(atob(wav), (char) => char.charCodeAt(0))
-        const buffer = await context.decodeAudioData(bytes.buffer)
-        signal.throwIfAborted()
-        const source = context.createBufferSource()
-        source.buffer = buffer
-        source.connect(context.destination)
-        await new Promise<void>((resolve, reject) => {
-          const cancelled = () => reject(signal.reason)
-          signal.addEventListener('abort', cancelled, { once: true })
-          source.onended = () => {
-            signal.removeEventListener('abort', cancelled)
-            resolve()
-          }
-          source.start()
-        })
+        await playVoice(context, wav, signal)
       },
       dispose,
     }
@@ -89,8 +78,42 @@ export async function startVoiceAudio(signal: AbortSignal): Promise<VoiceAudio> 
   }
 }
 
+export async function playVoice(context: AudioContext, wav: string, signal: AbortSignal): Promise<void> {
+  signal.throwIfAborted()
+  const bytes = Uint8Array.from(atob(wav), (char) => char.charCodeAt(0))
+  const buffer = await context.decodeAudioData(bytes.buffer)
+  signal.throwIfAborted()
+  const source = context.createBufferSource()
+  source.buffer = buffer
+  source.connect(context.destination)
+
+  await new Promise<void>((resolve, reject) => {
+    function release() {
+      signal.removeEventListener('abort', cancel)
+      source.onended = null
+      source.disconnect()
+    }
+    function cancel() {
+      release()
+      source.stop()
+      reject(signal.reason)
+    }
+    source.onended = () => {
+      release()
+      resolve()
+    }
+    try {
+      source.start()
+      signal.addEventListener('abort', cancel, { once: true })
+    } catch (error) {
+      release()
+      reject(error)
+    }
+  })
+}
+
 async function toPcm(audio: AudioBuffer, signal: AbortSignal): Promise<ArrayBuffer> {
-  const frames = Math.min(MAX_SECONDS * SAMPLE_RATE, Math.ceil(audio.duration * SAMPLE_RATE))
+  const frames = Math.ceil(audio.duration * SAMPLE_RATE)
   if (frames < SAMPLE_RATE / 4) throw new Error('录音不到四分之一秒，请重新录音。')
 
   const renderer = new OfflineAudioContext(1, frames, SAMPLE_RATE)

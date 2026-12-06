@@ -4,7 +4,9 @@ import { mkdtemp, readFile, rmdir, unlink } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createServer } from 'node:http'
+import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
+import { build } from 'esbuild'
 import React from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 
@@ -13,6 +15,9 @@ const host = await import(new URL('../' + manifest.exports['.'], import.meta.url
 const clientCode = await readFile(new URL('../' + manifest.exports['./client'], import.meta.url), 'utf8')
 const healthPath = '/voice-pet/v1/health'
 const modelsPath = '/voice-pet/v1/models'
+const listenPath = '/voice-pet/v1/listen?session='
+const transcribePath = '/voice-pet/v1/transcribe?asr=deepseek'
+const workletPath = '/voice-pet/v1/microphone.js'
 const agentPath = '/voice-pet/v1/agent'
 const credentialPath = '/voice-pet/v1/credential'
 const turnPath = '/voice-pet/v1/turn?provider=smoke&model=smoke-model'
@@ -21,8 +26,48 @@ const reply = '你好，我已经听到了你的声音。'
 
 await checkHost()
 checkClient()
-console.log('Smoke checks passed: Host routes, model catalog, persona persistence, conversation resets, clock tool, client loader, sidebar, and panel rendering.')
+await checkSegmentation()
+console.log('Smoke checks passed: Host routes, native voice detection, long-utterance segmentation, turn cancellation, persona persistence, conversation resets, clock tool, client loader, sidebar, and panel rendering.')
 if (speechCheck) console.log('Native speech passed: a Mandarin fixture was transcribed, sent to the LLM stub, and synthesized as WAV.')
+
+async function checkSegmentation() {
+  const entry = fileURLToPath(new URL('../src/client/voice-activity.ts', import.meta.url))
+  const { outputFiles } = await build({ entryPoints: [entry], bundle: true, write: false, format: 'esm' })
+  const { VoiceActivity } = await import('data:text/javascript;base64,' + Buffer.from(outputFiles[0].contents).toString('base64'))
+  const segments = []
+  const events = []
+  const activity = new VoiceActivity({
+    start: () => events.push('start'),
+    segment: (pcm) => { events.push('segment'); segments.push(pcm) },
+    end: () => events.push('end'),
+  })
+  let counter = 0
+  const feed = (speech, count) => {
+    for (let i = 0; i < count; i++) {
+      const frame = new ArrayBuffer(3072)
+      new DataView(frame).setUint32(0, counter++)
+      activity.feed(frame, speech, 2)
+    }
+  }
+
+  feed(false, 12)
+  feed(true, 160)
+  feed(false, 3)
+  assert.deepEqual(events, ['start'])
+  feed(true, 155)
+  assert.deepEqual(events, ['start', 'segment'])
+  assert.equal(segments[0].byteLength, 768_000)
+  feed(false, 12)
+  assert.deepEqual(events, ['start', 'segment', 'segment', 'end'])
+  assert.ok(segments[1].byteLength < segments[0].byteLength)
+  assert.equal(
+    new DataView(segments[0]).getUint32(segments[0].byteLength - 3 * 3072),
+    new DataView(segments[1]).getUint32(0),
+  )
+  feed(true, 7)
+  feed(false, 12)
+  assert.deepEqual(events.slice(-3), ['start', 'segment', 'end'])
+}
 
 async function checkHost() {
   assert.equal(host.name, manifest.name)
@@ -34,6 +79,7 @@ async function checkHost() {
   let transcript = '这是一段测试。'
   let spoken = reply
   let expectNewConversation = false
+  const cancelling = Promise.withResolvers()
   const persona = '你叫小墨，请称呼用户为队长。'
   const temp = await mkdtemp(join(tmpdir(), 'dsh-voice-pet-agent-smoke-'))
   const stateFile = join(temp, 'agent.json')
@@ -64,13 +110,18 @@ async function checkHost() {
     llm: {
       listProviders: () => [{ id: 'smoke', name: 'Smoke' }],
       listModels: async () => [{ id: 'smoke-model', name: 'Smoke model' }],
-      async *stream({ messages, provider, model, system, tools }) {
+      async *stream({ messages, provider, model, system, tools, signal }) {
         modelCalls += 1
         assert.equal(provider, 'smoke')
         assert.equal(model, 'smoke-model')
         assert.equal(messages[0].role, 'user')
         assert.equal(messages[0].content[0].type, 'text')
         assert.ok(messages[0].content[0].text.length > 1)
+        if (messages.at(-1).content[0].text === '取消测试。') {
+          cancelling.resolve()
+          await once(signal, 'abort', { signal }).catch(() => {})
+          return
+        }
         if (transcript === '几点了？') {
           assert.ok(system.includes(persona))
           assert.equal(messages[0].content[0].text, '这是一段测试。')
@@ -100,7 +151,7 @@ async function checkHost() {
     },
   }
   host.apply(ctx)
-  assert.equal(routes.size, 5)
+  assert.equal(routes.size, 9)
   globalThis.fetch = async (input, options) => {
     const url = new URL(input)
     if (url.origin !== 'https://api.deepseek.com') return await nativeFetch(input, options)
@@ -142,6 +193,12 @@ async function checkHost() {
     assert.equal(options.provider, 'smoke')
     assert.deepEqual(options.agent, { persona: '', turns: [] })
     assert.deepEqual(options.models, [{ id: 'smoke-model', name: 'Smoke model' }])
+    assert.equal(options.speech.vadReady, true)
+    const worklet = await fetch(baseUrl + workletPath)
+    assert.match(worklet.headers.get('content-type'), /javascript/)
+    assert.match(await worklet.text(), /registerProcessor/)
+    await checkListen(baseUrl)
+    assert.equal(modelCalls, 0)
 
     const forbidden = await fetch(baseUrl + turnPath, {
       method: 'POST',
@@ -193,8 +250,23 @@ async function checkHost() {
     const saved = await agent({ action: 'save', persona })
     assert.deepEqual(await saved.json(), { persona, turns: [] })
     assert.deepEqual(JSON.parse(await readFile(stateFile, 'utf8')), { persona })
-    const output = await cloudTurn()
+    const transcribe = (body) => fetch(baseUrl + transcribePath, {
+      method: 'POST', headers: { ...audioHeaders, 'X-Voice-Pet-Request': 'transcribe' }, body,
+    })
+    const textTurn = (text, suffix = '') => fetch(baseUrl + turnPath + '&tts=deepseek&cloudVoice=tide' + suffix, {
+      method: 'POST', headers: { ...setupHeaders, 'X-Voice-Pet-Request': 'turn' },
+      body: JSON.stringify({ transcript: text }),
+    })
+    const before = modelCalls
+    assert.equal((await transcribe(Buffer.alloc(24 * 32_000 + 2))).status, 400)
+    transcript = '这是一段'
+    const firstSegment = await (await transcribe(Buffer.alloc(24 * 32_000))).json()
+    transcript = '测试。'
+    const lastSegment = await (await transcribe(Buffer.alloc(32_000))).json()
+    assert.equal(modelCalls, before)
+    const output = await textTurn(firstSegment.transcript + lastSegment.transcript)
     const cloud = await output.json()
+    assert.equal(modelCalls, before + 1)
     assert.equal(output.status, 200)
     assert.equal(cloud.transcript, '这是一段测试。')
     assert.equal(cloud.reply, reply)
@@ -202,8 +274,17 @@ async function checkHost() {
     const wav = Buffer.from(cloud.audio, 'base64')
     assert.equal(wav.toString('ascii', 0, 4), 'RIFF')
     assert.equal(wav.readUInt32LE(24), 24000)
-    assert.deepEqual(cloudCalls, ['/v1/tools/asr', '/v1/tools/tts'])
+    assert.deepEqual(cloudCalls, ['/v1/tools/asr', '/v1/tools/asr', '/v1/tools/tts'])
     assert.equal(cloud.turns.length, 1)
+
+    const cancelledRound = textTurn('取消测试。', '&turnId=smoke-cancel')
+    await cancelling.promise
+    const cancel = await fetch(baseUrl + '/voice-pet/v1/cancel-turn?turnId=smoke-cancel', {
+      method: 'POST', headers: { 'X-Voice-Pet-Request': 'cancel-turn' },
+    })
+    assert.deepEqual(await cancel.json(), { cancelled: true })
+    assert.equal((await cancelledRound).status, 410)
+    assert.equal((await (await fetch(baseUrl + modelsPath)).json()).agent.turns.length, 1)
 
     transcript = '几点了？'
     const clock = await (await cloudTurn()).json()
@@ -240,6 +321,37 @@ async function checkHost() {
   }
 }
 
+async function checkListen(baseUrl) {
+  const path = baseUrl + listenPath + '11111111-1111-1111-1111-111111111111'
+  const second = baseUrl + listenPath + '22222222-2222-2222-2222-222222222222'
+  const headers = { 'Content-Type': 'application/octet-stream', 'X-Voice-Pet-Request': 'listen' }
+  const frameBytes = 3072
+  const silence = Buffer.alloc(frameBytes)
+  const frame = (body, url = path) => fetch(url, { method: 'POST', headers, body })
+  const listen = async (body) => {
+    const result = await frame(body)
+    assert.equal(result.status, 200, await result.clone().text())
+    return (await result.json()).speech
+  }
+  assert.equal((await frame(Buffer.alloc(10))).status, 400)
+  assert.equal(await listen(silence), false)
+  assert.equal((await frame(silence, second)).status, 409)
+  if (speechCheck) {
+    const pcm = await samplePcm()
+    const voice = []
+    for (let offset = 0; offset + frameBytes <= pcm.length; offset += frameBytes) {
+      voice.push(await listen(pcm.subarray(offset, offset + frameBytes)))
+    }
+    assert.ok(voice.some(Boolean), 'Native detector did not recognize Mandarin speech')
+    const end = []
+    for (let i = 0; i < 14; i++) end.push(await listen(silence))
+    assert.ok(end.slice(-3).every((value) => !value), 'Native detector did not return to silence')
+  }
+  assert.equal((await fetch(path, { method: 'DELETE', headers })).status, 200)
+  assert.equal((await frame(silence, second)).status, 200)
+  assert.equal((await fetch(second, { method: 'DELETE', headers })).status, 200)
+}
+
 async function samplePcm() {
   const files = JSON.parse(await readFile(new URL('../src/host/model-files.json', import.meta.url), 'utf8'))
   const root = process.env.DSH_VOICE_PET_MODELS
@@ -256,7 +368,7 @@ async function samplePcm() {
       assert.equal(wave.readUInt32LE(data + 4), 16000)
       assert.equal(wave.readUInt16LE(data + 14), 16)
     }
-    if (tag === 'data') return wave.subarray(data, data + Math.min(size, 16000 * 15 * 2))
+    if (tag === 'data') return wave.subarray(data, data + Math.min(size, 16000 * 24 * 2))
     cursor = data + size + (size % 2)
   }
   throw new Error('No data chunk in the official Mandarin fixture.')
@@ -304,7 +416,7 @@ function checkClient() {
   assert.equal(selected, manifest.name)
 
   const view = renderToStaticMarkup(React.createElement(main.component))
-  for (const label of ['语音桌宠', '开始录音', '语音设置', '语音识别', '语音合成', '回复音色', '人格提示词', '开启新对话', '检查 Host', '检查麦克风', '播放测试音']) {
+  for (const label of ['语音桌宠', '开启连续对话', '开始录音', '说话打断播报', '语音设置', '语音识别', '语音合成', '回复音色', '人格提示词', '开启新对话', '检查 Host', '检查麦克风', '播放测试音']) {
     assert.ok(view.includes(label), 'Missing panel label: ' + label)
   }
 }

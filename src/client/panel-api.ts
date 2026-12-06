@@ -1,7 +1,13 @@
+export class RequestError extends Error {
+  constructor(readonly status: number, message: string) {
+    super(message)
+  }
+}
+
 export async function getJson<T>(path: string, init: RequestInit): Promise<T> {
   const response = await fetch(path, { ...init, cache: 'no-store' })
   const body = await response.json()
-  if (!response.ok) throw new Error(typeof body?.error === 'string' ? body.error : 'DSH 请求失败。')
+  if (!response.ok) throw new RequestError(response.status, typeof body?.error === 'string' ? body.error : 'DSH 请求失败。')
   return body as T
 }
 

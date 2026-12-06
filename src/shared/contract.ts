@@ -2,13 +2,20 @@ export const PANEL_ID = 'dsh-voice-pet'
 export const HEALTH_PATH = '/voice-pet/v1/health'
 export const MODELS_PATH = '/voice-pet/v1/models'
 export const TURN_PATH = '/voice-pet/v1/turn'
+export const TRANSCRIBE_PATH = '/voice-pet/v1/transcribe'
+export const CANCEL_TURN_PATH = '/voice-pet/v1/cancel-turn'
+export const LISTEN_PATH = '/voice-pet/v1/listen'
+export const WORKLET_PATH = '/voice-pet/v1/microphone.js'
 export const AGENT_PATH = '/voice-pet/v1/agent'
 export const MAX_PERSONA_CHARS = 1800
 export const MAX_AGENT_TURNS = 6
 export const CREDENTIAL_PATH = '/voice-pet/v1/credential'
 export const SAMPLE_RATE = 16_000
-export const MAX_SECONDS = 15
-export const MAX_PCM_BYTES = SAMPLE_RATE * MAX_SECONDS * 2
+export const ASR_SEGMENT_SECONDS = 24
+export const MAX_PCM_BYTES = SAMPLE_RATE * ASR_SEGMENT_SECONDS * 2
+export const VAD_FRAME_SAMPLES = 1536
+export const VAD_FRAME_BYTES = VAD_FRAME_SAMPLES * 2
+export const MAX_TRANSCRIPT_CHARS = 24000
 
 export type SpeechEngine = 'local' | 'deepseek'
 export type CloudVoice = 'stella' | 'tide'
@@ -50,6 +57,7 @@ export type CredentialSource = 'plugin' | 'dsh' | 'none'
 
 export interface SpeechAvailability {
   localAsr: boolean
+  vadReady: boolean
   localTts: boolean
   credentialSource: CredentialSource
   credentialWritable: boolean

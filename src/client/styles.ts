@@ -35,6 +35,9 @@ export const styles = `
   animation: dvp-pulse 1.8s ease-in-out infinite;
 }
 @keyframes dvp-pulse { 50% { box-shadow: 0 0 0 8px var(--glow); } }
+.dvp-studio[data-phase="listening"] .dvp-mic { color: var(--teal); background: var(--tag); }
+.dvp-toggle { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+.dvp .dvp-toggle input { width: 16px; height: 16px; min-height: 0; margin: 0; accent-color: var(--teal); }
 .dvp-actions, .dvp-small-actions { display: flex; justify-content: center; gap: 8px; flex-wrap: wrap; }
 .dvp-small-actions { justify-content: flex-start; margin-top: 8px; }
 .dvp button, .dvp select, .dvp input, .dvp textarea { font: inherit; color: var(--ink); border: 1px solid var(--line);

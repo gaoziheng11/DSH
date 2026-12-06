@@ -1,6 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { HEALTH_PATH, PANEL_ID, type HostHealth } from '../shared/contract'
-import { createVoiceRoutes, type RouteHandler } from './voice-routes'
+import { createVoiceRoutes } from './voice-routes'
+import type { RouteHandler } from './http'
 import type { LlmService } from './agent'
 import type { CredentialStore } from './deepseek-speech'
 

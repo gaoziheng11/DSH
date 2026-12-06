@@ -1,7 +1,8 @@
 import { createRequire } from 'node:module'
 import { existsSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
 import { join } from 'node:path'
-import { SAMPLE_RATE } from '../shared/contract'
+import { SAMPLE_RATE, VAD_FRAME_SAMPLES } from '../shared/contract'
 import files from './model-files.json'
 import { encodeWav } from './wave'
 import type { SpeechRequest, SpeechResult } from './speech-process'
@@ -21,11 +22,20 @@ interface Recognizer {
   getResult(stream: RecognitionStream): { text: string }
 }
 
+interface Vad {
+  acceptWaveform(samples: Float32Array): void
+  isDetected(): boolean
+  isEmpty(): boolean
+  pop(): void
+  flush(): void
+}
+
 interface Synthesizer {
   generate(options: { text: string; generationConfig: object }): Wave
 }
 
 const sherpa = createRequire(import.meta.url)('sherpa-onnx-node') as {
+  Vad: new (config: object, bufferSizeInSeconds: number) => Vad
   OfflineRecognizer: new (config: object) => Recognizer
   OfflineTts: new (config: object) => Synthesizer
   GenerationConfig: new (config: object) => object
@@ -34,6 +44,9 @@ const sherpa = createRequire(import.meta.url)('sherpa-onnx-node') as {
 const root = process.argv[2]
 const asr = join(root, files.asr.folder)
 const tts = join(root, files.tts.folder)
+const vadBufferFrames = Math.ceil(8 * SAMPLE_RATE / VAD_FRAME_SAMPLES)
+let speakingFrames = 0
+let detector: Vad | undefined
 let recognizer: Recognizer | undefined
 let synthesizer: Synthesizer | undefined
 
@@ -41,21 +54,59 @@ process.on('disconnect', () => process.exit(0))
 process.on('message', (request: SpeechRequest) => {
   let result: SpeechResult
   try {
-    result = { value: request.operation === 'asr' ? transcribe(request.audio) : speak(request.text, request.voice) }
+    switch (request.operation) {
+      case 'vad':
+        result = { value: detectVoice(request.audio) }
+        break
+      case 'asr':
+        result = { value: transcribe(request.audio) }
+        break
+      case 'tts':
+        result = { value: speak(request.text, request.voice) }
+        break
+    }
   } catch (error) {
     result = { error: error instanceof Error ? error.message : '语音推理失败。' }
   }
   process.send?.(result)
 })
 
-function transcribe(audio: string): string {
+function decodePcm(audio: string): Float32Array {
   const pcm = Buffer.from(audio, 'base64')
   const samples = new Float32Array(pcm.length / 2)
-  let squared = 0
-  for (let i = 0; i < samples.length; i++) {
-    samples[i] = pcm.readInt16LE(i * 2) / 32768
-    squared += samples[i] * samples[i]
+  for (let i = 0; i < samples.length; i++) samples[i] = pcm.readInt16LE(i * 2) / 32768
+  return samples
+}
+
+function detectVoice(audio: string): string {
+  detector ??= new sherpa.Vad({
+    sileroVad: {
+      model: fileURLToPath(new URL('../assets/silero_vad.onnx', import.meta.url)),
+      threshold: 0.53,
+      windowSize: 512,
+      minSpeechDuration: 0.16,
+      minSilenceDuration: 0.55,
+      maxSpeechDuration: 20,
+    },
+    sampleRate: SAMPLE_RATE,
+    numThreads: 1,
+    provider: 'cpu',
+  }, 24)
+  detector.acceptWaveform(decodePcm(audio))
+  const detected = detector.isDetected()
+  speakingFrames = detected ? speakingFrames + 1 : 0
+  // Release buffered PCM periodically without resetting the model or ending the frontend turn.
+  if (speakingFrames >= vadBufferFrames) {
+    detector.flush()
+    speakingFrames = 0
   }
+  while (!detector.isEmpty()) detector.pop()
+  return detected ? 'speech' : 'silence'
+}
+
+function transcribe(audio: string): string {
+  const samples = decodePcm(audio)
+  const squared = samples.reduce((sum, sample) => sum + sample * sample, 0)
   if (Math.sqrt(squared / samples.length) < 0.002) return ''
 
   recognizer ??= new sherpa.OfflineRecognizer({

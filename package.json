@@ -1,6 +1,6 @@
 {
   "name": "dsh-voice-pet",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "Windows 纯软件语音桌宠的 DeepSeek Harness 插件。",
   "type": "module",
   "engines": {
@@ -15,7 +15,10 @@
     "dist/client.js",
     "dist/speech-worker.js",
     "cordis.patch.yml",
-    "README.md"
+    "README.md",
+    "dist/microphone.js",
+    "assets/silero_vad.onnx",
+    "assets/SILERO-VAD-LICENSE"
   ],
   "scripts": {
     "typecheck": "tsc --noEmit",

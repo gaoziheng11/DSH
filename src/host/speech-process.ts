@@ -5,7 +5,7 @@ import { isAbsolute, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import files from './model-files.json'
 
-export type SpeechRequest = { operation: 'asr'; audio: string } | { operation: 'tts'; text: string; voice: number }
+export type SpeechRequest = { operation: 'asr' | 'vad'; audio: string } | { operation: 'tts'; text: string; voice: number }
 export type SpeechResult = { value: string } | { error: string }
 
 const workerPath = fileURLToPath(new URL('./speech-worker.js', import.meta.url))

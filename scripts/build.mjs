@@ -17,6 +17,14 @@ await Promise.all([
   }),
   build({
     ...options,
+    entryPoints: ['src/client/microphone-worklet.js'],
+    outfile: 'dist/microphone.js',
+    format: 'esm',
+    platform: 'browser',
+    target: 'chrome130',
+  }),
+  build({
+    ...options,
     entryPoints: ['src/client/index.ts'],
     outfile: 'dist/client.js',
     format: 'cjs',
