@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Voice pet",
+    "description": "Open Voice pet from the DSH sidebar, pick a model, then choose Start continuous conversation to talk hands-free, or Start recording for manual control. SenseVoice transcribes on this PC, your configured DSH model answers, and Kokoro or DeepSeek cloud speech speaks the reply, with a persona prompt, the last six turns, reasoning effort, and optional CUDA acceleration on Windows x64. Audio and captions stay in local memory unless you select cloud recognition or speech, which send that audio or reply text to DeepSeek and bill by API usage."
+  }
+}

@@ -26,6 +26,10 @@ dsh_plg/
 ├── package-lock.json
 ├── tsconfig.json
 ├── cordis.patch.yml
+├── icon.svg
+├── locale/
+│   ├── en.json
+│   └── zh.json
 ├── assets/
 │   ├── silero_vad.onnx
 │   └── SILERO-VAD-LICENSE
@@ -79,6 +83,9 @@ dsh_plg/
 | [package-lock.json](package-lock.json) | npm 自动记录实际安装的依赖版本，供别人用 `npm ci` 复现 | 通过 npm 更新依赖时随之提交 |
 | [tsconfig.json](tsconfig.json) | 定义 TypeScript 检查规则和可用 API | 构建目标或语言规则变化时 |
 | [cordis.patch.yml](cordis.patch.yml) | DSH 装配清单，把插件 Host 插入对应 profile 的插件树 | 插件 ID 或宿主装配方式变化时 |
+| [icon.svg](icon.svg) | 插件管理器里的图标，深色和浅色主题共用 | 更换图标时 |
+| [locale/zh.json](locale/zh.json) | 中文标题和描述，插件管理器与设置页显示 | 改中文文案时 |
+| [locale/en.json](locale/en.json) | 英文标题和描述，其他语言回退到这里 | 改英文文案时 |
 | [assets/silero_vad.onnx](assets/silero_vad.onnx) | 包内的人声检测模型，用于连续模式 | 升级 Silero 模型版本时 |
 | [assets/SILERO-VAD-LICENSE](assets/SILERO-VAD-LICENSE) | 模型自带的 MIT 许可 | 更换模型来源时 |
 | [docs/development.md](docs/development.md) | 本地开发、真实 DSH 安装联调、故障定位及下一阶段说明 | 联调方式或研发阶段变化时 |
@@ -124,4 +131,4 @@ dsh_plg/
 | `dist/client.js` | `npm run build` 生成的客户端入口，DSH 的客户端模块加载器加载它 |
 | `dist/microphone.js` | `npm run build` 生成的实时麦克风 AudioWorklet 脚本 |
 | `dist/speech-worker.js` | `npm run build` 生成的本机语音推理子进程入口 |
-| `dsh-voice-pet-0.7.0.tgz` | `npm pack` 生成的安装归档，改版本后文件名也会变化 |
+| `dsh-voice-pet-0.7.1.tgz` | `npm pack` 生成的安装归档，改版本后文件名也会变化 |

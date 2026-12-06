@@ -2,6 +2,8 @@
 
 运行在 Windows 上的 DeepSeek Harness 插件。支持免按键的连续语音对话、手动录音、人格提示词和本机时间查询。
 
+仓库在 <https://github.com/xixizeze/DSH>。
+
 在 DSH 侧栏打开「语音桌宠」，选择模型，点击「开启连续对话」。桌宠检测到你说完就开始处理并回答，播报完继续听。右侧可设置「说话打断播报」，默认为开启。点击「关闭连续对话」释放麦克风。
 
 也可点击「开始录音」，说完后点击「结束并发送」。两种模式都已移除 15 秒自动提交，较长的录音会分段识别，再合成一轮对话。识别和合成可分别选择本机或 DeepSeek 云端，语音设置中也可以切换回复音色。
@@ -25,7 +27,9 @@ npm run smoke -- --speech
 npm pack
 ~~~
 
-`npm pack` 生成 `dsh-voice-pet-0.7.0.tgz`。本机语音模型只需下载一次，单独保存在 DSH 数据目录。两项语音引擎都选云端时只需配置 DeepSeek API Key。
+`npm pack` 生成 `dsh-voice-pet-0.7.1.tgz`。本机语音模型只需下载一次，单独保存在 DSH 数据目录。两项语音引擎都选云端时只需配置 DeepSeek API Key。
+
+克隆仓库后按上面的命令构建。发布到 npm 之后，也可以在 DSH 插件管理器或 `dsh plugin --profile desktop add dsh-voice-pet` 里直接按包名安装。
 
 - 第一次看 TypeScript，按 [tree.md](tree.md) 的顺序读源码。
 - 安装插件包、在 DSH 中检查录音和定位错误，按 [开发手册](docs/development.md) 操作。

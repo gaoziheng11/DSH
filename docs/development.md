@@ -2,7 +2,7 @@
 
 ## 当前版本
 
-`0.7.0` 增加 Windows x64 的 NVIDIA CUDA 自动推理，支持模型思考等级选择、连续语音对话和手动录音，本机与 DeepSeek 云端的识别、合成可独立切换。兼容目标为 Windows 桌面版 DSH `0.2.2-rc.5`（程序文件版本 `0.2.2.0`）。基线标签 `v0.1.0` 保留了只有 Host、麦克风和测试音检查的版本。
+`0.7.0` 增加 Windows x64 的 NVIDIA CUDA 自动推理，支持模型思考等级选择、连续语音对话和手动录音，本机与 DeepSeek 云端的识别、合成可独立切换。`0.7.1` 补齐插件管理器的展示信息（标题、描述、图标）和发布元数据。兼容目标为 Windows 桌面版 DSH `0.2.2-rc.5`（程序文件版本 `0.2.2.0`）。基线标签 `v0.1.0` 保留了只有 Host、麦克风和测试音检查的版本。
 
 从 DSH 侧栏打开「语音桌宠」，确认模型并点击「开启连续对话」。授权麦克风后可以直接开口。本机检测到说话结束就提交当前这一轮，播报后继续聆听。人声检测使用 160 毫秒的静音判定窗口。开启「说话打断播报」时，桌宠可在播报中检测新一轮人声并停止当前声音。播放器申请系统回声抑制，实际表现取决于麦克风、扬声器和摆放。关闭打断后，桌宠会在播报结束再接收新的语音。
 
@@ -103,7 +103,7 @@ npm run setup:models
 npm run check
 npm pack
 $dshCli = 'F:\DeepseekHarnessWindows\resources\runtime\cli\bin\dsh.cmd'
-$pluginPackage = (Resolve-Path -LiteralPath '.\dsh-voice-pet-0.7.0.tgz').Path
+$pluginPackage = (Resolve-Path -LiteralPath '.\dsh-voice-pet-0.7.1.tgz').Path
 & $dshCli plugin --profile desktop add $pluginPackage
 ~~~
 
