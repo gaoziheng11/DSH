@@ -39,6 +39,7 @@ dsh_plg/
     ├── client/
     │   ├── index.ts
     │   ├── VoicePetPanel.tsx
+    │   ├── AccelerationSettings.tsx
     │   ├── AgentSettings.tsx
     │   ├── VoiceConversation.tsx
     │   ├── SpeechSettings.tsx
@@ -57,6 +58,7 @@ dsh_plg/
     │   ├── http.ts
     │   ├── listen-routes.ts
     │   ├── model-files.json
+    │   ├── speech-cuda.ts
     │   ├── speech-process.ts
     │   ├── speech-worker.ts
     │   ├── voice-routes.ts
@@ -86,6 +88,7 @@ dsh_plg/
 | [src/client/index.ts](src/client/index.ts) | DSH 客户端入口，注册侧栏控制和主面板 | 增加面板入口或更改侧栏行为时 |
 | [src/client/VoicePetPanel.tsx](src/client/VoicePetPanel.tsx) | React 面板，渲染按钮、状态和错误，发出 Host 检查请求 | 改用户能看到和点击的内容时 |
 | [src/client/VoiceConversation.tsx](src/client/VoiceConversation.tsx) | 管理模型与思考等级选择、两种语音模式、设置、字幕与播报状态 | 改语音对话流程和交互时 |
+| [src/client/AccelerationSettings.tsx](src/client/AccelerationSettings.tsx) | 显示设备、安装状态和上次 ASR/TTS 使用的后端 | 修改本机加速设置时 |
 | [src/client/AgentSettings.tsx](src/client/AgentSettings.tsx) | 编辑、保存或恢复人格提示词 | 改人格设置表单时 |
 | [src/client/SpeechSettings.tsx](src/client/SpeechSettings.tsx) | 本机或云端引擎选择、音色和密钥表单 | 改语音设置项或密钥操作时 |
 | [src/client/panel-api.ts](src/client/panel-api.ts) | 发起面板 JSON 请求并整理人可读的错误 | 改面板的请求错误提示时 |
@@ -103,7 +106,8 @@ dsh_plg/
 | [src/host/listen-routes.ts](src/host/listen-routes.ts) | 提供采样脚本和本机检测接口，维护连续会话的使用权和退出 | 修改连续模式的本机服务时 |
 | [src/host/wave.ts](src/host/wave.ts) | 将 PCM 封装成 WAV，供上传或播报 | 改容器格式时 |
 | [src/host/model-files.json](src/host/model-files.json) | 记录 ASR/TTS 的版本目录、校验值和所需文件 | 更换语音模型时 |
-| [src/host/speech-process.ts](src/host/speech-process.ts) | 启动、复用和取消语音子进程 | 改推理隔离、超时或取消行为时 |
+| [src/host/speech-cuda.ts](src/host/speech-cuda.ts) | 检测 NVIDIA GPU、查找 CUDA 库并下载验证独立推理环境 | 更新加速支持或浮点模型时 |
+| [src/host/speech-process.ts](src/host/speech-process.ts) | 启动、复用和取消语音子进程，CUDA 失败时回退 CPU | 改推理隔离、超时或取消行为时 |
 | [src/host/speech-worker.ts](src/host/speech-worker.ts) | 用 sherpa-onnx 运行人声检测、本机识别和合成 | 改 ASR/TTS 引擎、参数或音色时 |
 | [src/host/voice-routes.ts](src/host/voice-routes.ts) | 提供模型列表、思考等级、转写、整轮文本、取消、TTS 和 Agent 接口 | 改模型选择、错误处理或对话顺序时 |
 | [src/shared/contract.ts](src/shared/contract.ts) | Host 和客户端共享的常量与接口类型 | 修改双方都要使用的路由或数据字段时 |
@@ -120,4 +124,4 @@ dsh_plg/
 | `dist/client.js` | `npm run build` 生成的客户端入口，DSH 的客户端模块加载器加载它 |
 | `dist/microphone.js` | `npm run build` 生成的实时麦克风 AudioWorklet 脚本 |
 | `dist/speech-worker.js` | `npm run build` 生成的本机语音推理子进程入口 |
-| `dsh-voice-pet-0.6.1.tgz` | `npm pack` 生成的安装归档，改版本后文件名也会变化 |
+| `dsh-voice-pet-0.7.0.tgz` | `npm pack` 生成的安装归档，改版本后文件名也会变化 |

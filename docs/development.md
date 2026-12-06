@@ -2,7 +2,7 @@
 
 ## 当前版本
 
-`0.6.1` 在检测到说话结束时直接提交，支持模型思考等级选择、连续语音对话和手动录音，本机与 DeepSeek 云端的识别、合成可独立切换。兼容目标为 Windows 桌面版 DSH `0.2.2-rc.5`（程序文件版本 `0.2.2.0`）。基线标签 `v0.1.0` 保留了只有 Host、麦克风和测试音检查的版本。
+`0.7.0` 增加 Windows x64 的 NVIDIA CUDA 自动推理，支持模型思考等级选择、连续语音对话和手动录音，本机与 DeepSeek 云端的识别、合成可独立切换。兼容目标为 Windows 桌面版 DSH `0.2.2-rc.5`（程序文件版本 `0.2.2.0`）。基线标签 `v0.1.0` 保留了只有 Host、麦克风和测试音检查的版本。
 
 从 DSH 侧栏打开「语音桌宠」，确认模型并点击「开启连续对话」。授权麦克风后可以直接开口。本机检测到说话结束就提交当前这一轮，播报后继续聆听。人声检测使用 160 毫秒的静音判定窗口。开启「说话打断播报」时，桌宠可在播报中检测新一轮人声并停止当前声音。播放器申请系统回声抑制，实际表现取决于麦克风、扬声器和摆放。关闭打断后，桌宠会在播报结束再接收新的语音。
 
@@ -50,7 +50,8 @@ npm run smoke -- --speech
 | `npm run typecheck` | 检查 TypeScript |
 | `npm run build` | 生成 `dist/host.js`、`dist/client.js`、`dist/microphone.js` 和 `dist/speech-worker.js` |
 | `npm run smoke` | 检查本机路由、静音检测、分段转写、思考等级、轮次取消、语音协议、人格、时间工具和客户端加载，运行前先构建 |
-| `npm run smoke -- --speech` | 再用 SenseVoice 随模型发布的中文样本验证 VAD、ASR、模型接口和 Kokoro WAV，模型回答使用固定测试替身 |
+| `npm run smoke -- --speech` | 用中文样本验证 CPU 上的 VAD、ASR、模型接口和 Kokoro WAV，模型回答使用固定测试替身 |
+| `npm run smoke -- --gpu` | GPU 组件安装后，验证真实 ASR 和 TTS 走 CUDA |
 | `npm run check` | 依次执行类型检查、构建和基础冒烟 |
 | `npm pack` | 自动重建并生成本地安装包 |
 
@@ -59,6 +60,16 @@ npm run smoke -- --speech
 Silero VAD 模型随插件包分发，路径为 `assets/silero_vad.onnx`，文件 SHA-256 为 `9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6`。MIT 许可随包提供。 [sherpa-onnx Silero VAD](https://k2-fsa.github.io/sherpa/onnx/vad/silero-vad.html)
 
 模型目录可用 `DSH_VOICE_PET_MODELS` 覆盖，安装命令与 DSH Host 需采用相同值。SenseVoice 和 Kokoro 单独安装，npm 插件归档中包含代码、VAD 模型和依赖声明。安装脚本在模型目录记录标准 Node.js 的路径，DSH 用它启动语音子进程，避免 Electron 的原生音频缓冲区限制。Node.js 移动位置后重新运行安装脚本即可刷新路径。
+
+## 本机 GPU 加速
+
+装好基础本机语音模型后，在语音设置选择本机 SenseVoice 或 Kokoro。页面会检测 Windows x64 上的 NVIDIA CUDA 显卡，检查 CUDA 12 与 cuDNN 9 库，再显示「安装 GPU 加速组件」。该按钮下载约 1.6 GB 的 ONNX Runtime CUDA 推理库和两个浮点模型，按 SHA-256 校验后保存到模型目录的 `runtimes/`。可在下载期间继续使用 CPU。
+
+插件先检查 CUDA Toolkit 和进程路径，再查找已登记或可发现的 Conda 环境中的 Torch 库。可选环境变量 `DSH_VOICE_PET_CUDA_PATH` 用分号指定优先检查的 CUDA 或 cuDNN DLL 目录。每段识别和每次合成使用独立的语音子进程，GPU 模式优先使用显存较大的兼容 NVIDIA 显卡。系统路径由启动语音子进程时临时设置。
+
+安装后，配置符合条件的本机模型会自动尝试 GPU。面板独立显示上次 ASR 和 TTS 实际使用的设备。初始化、推理失败或超时时在 CPU 上重试当次请求，并在当前插件进程中继续使用 CPU 处理该阶段。也可给 DSH Host 设置 `DSH_VOICE_PET_DEVICE=cpu` 强制走 CPU。当前加速后端为 Windows x64 NVIDIA CUDA，其他设备走 CPU。ONNX Runtime 可能按算子能力在 GPU 与 CPU 间分配同一张计算图。 [ONNX Runtime CUDA](https://onnxruntime.ai/docs/execution-providers/CUDA-ExecutionProvider.html)
+
+CPU 路径使用已有 INT8 模型。CUDA 路径使用同版本的浮点权重，避免量化算子大量回落到 CPU 以及数据传输拖慢推理。显存和短句延迟随设备变化，首次调用还要加载权重。 [SenseVoice 浮点模型](https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17) · [Kokoro 浮点模型](https://huggingface.co/csukuangfj/kokoro-multi-lang-v1_1)
 
 ## 切换为 DeepSeek 云端语音
 
@@ -69,6 +80,8 @@ Silero VAD 模型随插件包分发，路径为 `assets/silero_vad.onnx`，文�
 接口由 `deepseek-speech.ts` 调用。ASR 使用 16 kHz WAV 的 multipart 文件上传；TTS 请求 24 kHz PCM，和本机合成一样封装为 WAV，再给前端播放。云端配置或请求失败时，面板会提示错误。本地和云端两条路径都保留显式选择。
 
 ## 验证状态
+
+0.7.0 在 GTX 1650（4 GB）上自动发现 Conda `yolo2` 的 CUDA/cuDNN 库，在独立 DSH Web 实例验证了真实模型的语音对话和 CUDA 状态显示。热机测试中，同一份语音样本的 SenseVoice 推理约由 0.28 秒降至 0.07 秒，同一句 Kokoro 合成约由 5.7 秒降至 0.25 秒。CPU 使用 INT8 权重，GPU 使用浮点权重。独立测试目录用不兼容的 CUDA DLL 触发故障，ASR 和 TTS 都在 CPU 完成了同一请求。
 
 0.6.1 在独立 DSH Web 实例用模拟麦克风测得，中文语音样本结束后约 0.45 秒发起 ASR 请求。模型回复正常播报，播报后恢复聆听。
 
@@ -90,7 +103,7 @@ npm run setup:models
 npm run check
 npm pack
 $dshCli = 'F:\DeepseekHarnessWindows\resources\runtime\cli\bin\dsh.cmd'
-$pluginPackage = (Resolve-Path -LiteralPath '.\dsh-voice-pet-0.6.1.tgz').Path
+$pluginPackage = (Resolve-Path -LiteralPath '.\dsh-voice-pet-0.7.0.tgz').Path
 & $dshCli plugin --profile desktop add $pluginPackage
 ~~~
 

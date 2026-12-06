@@ -3,6 +3,7 @@ import {
   CREDENTIAL_PATH, isCloudVoice, isLocalVoice, isSpeechEngine,
   type SpeechAvailability, type SpeechPreferences,
 } from '../shared/contract'
+import { AccelerationSettings } from './AccelerationSettings'
 import { describeError, getJson } from './panel-api'
 
 interface SpeechSettingsProps {
@@ -101,6 +102,8 @@ export function SpeechSettings({ value, availability, disabled, onChange, onCred
             <option value="tide">Tide · 男声</option>
           </select>}
       </label>
+
+      {(value.asr === 'local' || value.tts === 'local') && <AccelerationSettings speech={value} disabled={disabled} />}
 
       {cloud && <div className="dvp-cloud-note">
         {value.asr === 'deepseek' && <span>云端识别会在提交时上传这段录音。</span>}

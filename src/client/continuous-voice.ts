@@ -24,6 +24,8 @@ interface Round {
 }
 
 const silence = new ArrayBuffer(VAD_FRAME_BYTES)
+// Cold GPU model loading can briefly stall audio traffic on Windows.
+const maxQueuedFrames = 128
 
 export async function startContinuousVoice(settings: Settings, signal: AbortSignal): Promise<void> {
   signal.throwIfAborted()
@@ -153,7 +155,7 @@ export async function startContinuousVoice(settings: Settings, signal: AbortSign
           method: 'POST',
           headers: { 'Content-Type': 'application/octet-stream', 'X-Voice-Pet-Request': 'listen' },
           body: muted ? silence : frame,
-          signal: AbortSignal.any([signal, AbortSignal.timeout(5000)]),
+          signal: AbortSignal.any([signal, AbortSignal.timeout(9500)]),
         })
         if (signal.aborted) return
         const playing = phase === 'speaking'
@@ -181,7 +183,7 @@ export async function startContinuousVoice(settings: Settings, signal: AbortSign
     input = context.createMediaStreamSource(stream)
     mic = new AudioWorkletNode(context, 'dsh-voice-pet-microphone', { channelCount: 1, channelCountMode: 'explicit' })
     mic.port.onmessage = ({ data }: MessageEvent<ArrayBuffer>) => {
-      if (queue.length >= 44) {
+      if (queue.length >= maxQueuedFrames) {
         settings.disconnected(new Error('本机人声检测响应太慢，请重新开启连续对话。'))
         return
       }

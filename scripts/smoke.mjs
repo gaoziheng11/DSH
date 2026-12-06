@@ -15,6 +15,7 @@ const host = await import(new URL('../' + manifest.exports['.'], import.meta.url
 const clientCode = await readFile(new URL('../' + manifest.exports['./client'], import.meta.url), 'utf8')
 const healthPath = '/voice-pet/v1/health'
 const modelsPath = '/voice-pet/v1/models'
+const accelerationPath = '/voice-pet/v1/acceleration'
 const reasoningPath = '/voice-pet/v1/reasoning?provider=smoke&model='
 const listenPath = '/voice-pet/v1/listen?session='
 const transcribePath = '/voice-pet/v1/transcribe?asr=deepseek'
@@ -22,13 +23,15 @@ const workletPath = '/voice-pet/v1/microphone.js'
 const agentPath = '/voice-pet/v1/agent'
 const credentialPath = '/voice-pet/v1/credential'
 const turnPath = '/voice-pet/v1/turn?provider=smoke&model=smoke-model'
-const speechCheck = process.argv.includes('--speech')
+const gpuCheck = process.argv.includes('--gpu')
+const speechCheck = gpuCheck || process.argv.includes('--speech')
 const reply = '你好，我已经听到了你的声音。'
 
 await checkHost()
 checkClient()
 await checkSegmentation()
 console.log('Smoke checks passed: Host routes, native voice detection, long-utterance segmentation, model reasoning controls, turn cancellation, persona persistence, conversation resets, clock tool, client loader, sidebar, and panel rendering.')
+if (gpuCheck) console.log('CUDA speech passed: SenseVoice and Kokoro used GPU workers.')
 if (speechCheck) console.log('Native speech passed: a Mandarin fixture was transcribed, sent to the LLM stub, and synthesized as WAV.')
 
 async function checkSegmentation() {
@@ -98,6 +101,8 @@ async function checkHost() {
   const stateFile = join(temp, 'agent.json')
   const prior = process.env.DSH_VOICE_PET_AGENT_PATH
   process.env.DSH_VOICE_PET_AGENT_PATH = stateFile
+  const priorDevice = process.env.DSH_VOICE_PET_DEVICE
+  if (!gpuCheck) process.env.DSH_VOICE_PET_DEVICE = 'cpu'
   const values = new Map()
   const cloudCalls = []
   const nativeFetch = globalThis.fetch
@@ -169,7 +174,7 @@ async function checkHost() {
     },
   }
   host.apply(ctx)
-  assert.equal(routes.size, 10)
+  assert.equal(routes.size, 11)
   globalThis.fetch = async (input, options) => {
     const url = new URL(input)
     if (url.origin !== 'https://api.deepseek.com') return await nativeFetch(input, options)
@@ -200,6 +205,14 @@ async function checkHost() {
     assert.equal(health.status, 200)
     assert.equal(health.headers.get('cache-control'), 'no-store')
     assert.deepEqual(await health.json(), { plugin: manifest.name, status: 'ready' })
+
+    const acceleration = (init) => fetch(baseUrl + accelerationPath, init)
+    const devices = await (await acceleration()).json()
+    assert.equal(devices.state, gpuCheck ? 'ready' : 'forced-cpu', JSON.stringify(devices))
+    assert.equal((await acceleration({ method: 'POST' })).status, 415)
+    assert.equal((await acceleration({
+      method: 'POST', headers: { Origin: 'https://example.org', 'X-Voice-Pet-Request': 'accelerator' },
+    })).status, 403)
 
     const wrongMethod = await fetch(baseUrl + healthPath, { method: 'POST' })
     assert.equal(wrongMethod.status, 405)
@@ -245,6 +258,9 @@ async function checkHost() {
       const output = Buffer.from(result.audio, 'base64')
       assert.equal(output.toString('ascii', 0, 4), 'RIFF')
       assert.ok(output.length > 10_000)
+      const activeDevices = await (await acceleration()).json()
+      assert.equal(activeDevices.asr, gpuCheck ? 'cuda' : 'cpu', JSON.stringify(activeDevices))
+      assert.equal(activeDevices.tts, gpuCheck ? 'cuda' : 'cpu', JSON.stringify(activeDevices))
     }
 
     const optionsBefore = await (await fetch(baseUrl + modelsPath)).json()
@@ -339,6 +355,8 @@ async function checkHost() {
     assert.deepEqual(restarted.agent, { persona, turns: [] })
   } finally {
     globalThis.fetch = nativeFetch
+    if (priorDevice === undefined) delete process.env.DSH_VOICE_PET_DEVICE
+    else process.env.DSH_VOICE_PET_DEVICE = priorDevice
     dispose?.()
     if (prior === undefined) delete process.env.DSH_VOICE_PET_AGENT_PATH
     else process.env.DSH_VOICE_PET_AGENT_PATH = prior
@@ -443,7 +461,7 @@ function checkClient() {
   assert.equal(selected, manifest.name)
 
   const view = renderToStaticMarkup(React.createElement(main.component))
-  for (const label of ['语音桌宠', '开启连续对话', '开始录音', '说话打断播报', '语音设置', '语音识别', '语音合成', '回复音色', '思考等级', '人格提示词', '开启新对话', '检查 Host', '检查麦克风', '播放测试音']) {
+  for (const label of ['语音桌宠', '开启连续对话', '开始录音', '说话打断播报', '语音设置', '语音识别', '语音合成', '本机推理加速', '回复音色', '思考等级', '人格提示词', '开启新对话', '检查 Host', '检查麦克风', '播放测试音']) {
     assert.ok(view.includes(label), 'Missing panel label: ' + label)
   }
 }

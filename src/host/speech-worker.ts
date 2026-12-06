@@ -1,4 +1,4 @@
-import { createRequire } from 'node:module'
+import { createRequire, Module } from 'node:module'
 import { existsSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { join } from 'node:path'
@@ -34,14 +34,26 @@ interface Synthesizer {
   generate(options: { text: string; generationConfig: object }): Wave
 }
 
-const sherpa = createRequire(import.meta.url)('sherpa-onnx-node') as {
+const root = process.argv[2]
+const cuda = process.argv[3]
+const provider = cuda ? 'cuda' : 'cpu'
+const require = createRequire(import.meta.url)
+if (cuda) {
+  // Load the matching Sherpa addon beside the CUDA-enabled ORT DLLs in this child.
+  const addonPath = createRequire(require.resolve('sherpa-onnx-node')).resolve('./addon.js')
+  const addon = new Module(addonPath)
+  addon.filename = addonPath
+  addon.exports = require(join(cuda, 'sherpa-onnx.node'))
+  addon.loaded = true
+  require.cache[addonPath] = addon
+}
+const sherpa = require('sherpa-onnx-node') as {
   Vad: new (config: object, bufferSizeInSeconds: number) => Vad
   OfflineRecognizer: new (config: object) => Recognizer
   OfflineTts: new (config: object) => Synthesizer
   GenerationConfig: new (config: object) => object
 }
 
-const root = process.argv[2]
 const asr = join(root, files.asr.folder)
 const tts = join(root, files.tts.folder)
 const vadBufferFrames = Math.ceil(8 * SAMPLE_RATE / VAD_FRAME_SAMPLES)
@@ -112,10 +124,10 @@ function transcribe(audio: string): string {
   recognizer ??= new sherpa.OfflineRecognizer({
     featConfig: { sampleRate: SAMPLE_RATE, featureDim: 80 },
     modelConfig: {
-      senseVoice: { model: join(asr, 'model.int8.onnx'), useInverseTextNormalization: 1 },
+      senseVoice: { model: cuda ? join(cuda, 'asr.onnx') : join(asr, 'model.int8.onnx'), useInverseTextNormalization: 1 },
       tokens: join(asr, 'tokens.txt'),
       numThreads: 2,
-      provider: 'cpu',
+      provider,
     },
   })
   const stream = recognizer.createStream()
@@ -131,13 +143,13 @@ function speak(text: string, voice: number): string {
   synthesizer ??= new sherpa.OfflineTts({
     model: {
       kokoro: {
-        model: join(tts, 'model.int8.onnx'),
+        model: cuda ? join(cuda, 'tts.onnx') : join(tts, 'model.int8.onnx'),
         voices: join(tts, 'voices.bin'),
         tokens: join(tts, 'tokens.txt'),
         lexicon: dictionaries.join(','),
       },
       numThreads: 2,
-      provider: 'cpu',
+      provider,
     },
     ruleFsts,
     maxNumSentences: 1,

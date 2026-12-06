@@ -70,7 +70,7 @@ export function createListenRoutes() {
         return
       }
       if (lease !== current) return
-      const signal = AbortSignal.any([controller.signal, lifecycle.signal, AbortSignal.timeout(4000)])
+      const signal = AbortSignal.any([controller.signal, lifecycle.signal, AbortSignal.timeout(8000)])
       const activity = await detector.run({ operation: 'vad', audio: frame.toString('base64') }, signal)
       current.seen = Date.now()
       sendJson(response, 200, { speech: activity === 'speech' })

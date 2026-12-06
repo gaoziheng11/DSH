@@ -1,10 +1,11 @@
 import {
-  AGENT_PATH, CANCEL_TURN_PATH, CREDENTIAL_PATH, MAX_PCM_BYTES, MAX_PERSONA_CHARS, MAX_TRANSCRIPT_CHARS,
+  ACCELERATION_PATH, AGENT_PATH, CANCEL_TURN_PATH, CREDENTIAL_PATH, MAX_PCM_BYTES, MAX_PERSONA_CHARS, MAX_TRANSCRIPT_CHARS,
   MODELS_PATH, REASONING_PATH, SAMPLE_RATE, TRANSCRIBE_PATH, TURN_PATH,
   defaultSpeech, isCloudVoice, isLocalVoice, isSpeechEngine,
   type ModelCatalog, type ModelOption, type ReasoningOptions, type SpeechPreferences, type VoiceReply,
 } from '../shared/contract'
 import { SpeechProcess } from './speech-process'
+import { SpeechCuda } from './speech-cuda'
 import { acceptLocal, query, readBody, readJson, sendJson, type RouteHandler } from './http'
 import { createListenRoutes } from './listen-routes'
 import { createAgent, type LlmService } from './agent'
@@ -20,8 +21,9 @@ const failure = {
 }
 
 export function createVoiceRoutes(llm: LlmService, credentials: () => CredentialStore | undefined) {
-  const speech = new SpeechProcess()
-  const recognizer = new SpeechProcess()
+  const acceleration = new SpeechCuda()
+  const speech = new SpeechProcess(acceleration)
+  const recognizer = new SpeechProcess(acceleration)
   const listener = createListenRoutes()
   let recognizing = false
   let currentTurn: { id: string; controller: AbortController } | undefined
@@ -29,6 +31,21 @@ export function createVoiceRoutes(llm: LlmService, credentials: () => Credential
   const lifecycle = new AbortController()
   let busy = false
   let settingAgent = false
+
+  const accelerationStatus: RouteHandler = async (request, response) => {
+    const installing = request.method === 'POST'
+    if (!acceptLocal(request, response, installing ? 'POST' : 'GET')) return
+    if (installing && request.headers['x-voice-pet-request'] !== 'accelerator') {
+      sendJson(response, 415, { error: 'GPU 组件请求格式无效。' })
+      return
+    }
+    const status = installing ? await acceleration.startInstall() : await acceleration.status()
+    const asr = recognizer.hardware()
+    const tts = speech.hardware()
+    sendJson(response, status.state === 'installing' && installing ? 202 : 200, {
+      ...status, asr: asr.device, tts: tts.device, asrFallback: asr.fallback, ttsFallback: tts.fallback,
+    })
+  }
 
   const catalog: RouteHandler = async (request, response) => {
     if (!acceptLocal(request, response, 'GET')) return
@@ -364,6 +381,7 @@ export function createVoiceRoutes(llm: LlmService, credentials: () => Credential
 
   return {
     routes: [
+      { path: ACCELERATION_PATH, handler: accelerationStatus },
       { path: MODELS_PATH, handler: catalog },
       { path: REASONING_PATH, handler: reasoning },
       { path: TURN_PATH, handler: turn },
@@ -378,6 +396,7 @@ export function createVoiceRoutes(llm: LlmService, credentials: () => Credential
       speech.stop()
       recognizer.stop()
       listener.dispose()
+      acceleration.dispose()
     },
   }
 }

@@ -1,5 +1,17 @@
 export const PANEL_ID = 'dsh-voice-pet'
 export const HEALTH_PATH = '/voice-pet/v1/health'
+export const ACCELERATION_PATH = '/voice-pet/v1/acceleration'
+export type LocalSpeechDevice = 'cpu' | 'cuda'
+
+export interface AccelerationStatus {
+  state: 'cpu-only' | 'forced-cpu' | 'missing-libraries' | 'available' | 'installing' | 'ready' | 'install-failed'
+  gpu?: string
+  asr?: LocalSpeechDevice
+  tts?: LocalSpeechDevice
+  asrFallback?: boolean
+  ttsFallback?: boolean
+}
+
 export const MODELS_PATH = '/voice-pet/v1/models'
 export const REASONING_PATH = '/voice-pet/v1/reasoning'
 export const TURN_PATH = '/voice-pet/v1/turn'
