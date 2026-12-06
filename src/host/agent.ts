@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { MAX_AGENT_TURNS, MAX_PERSONA_CHARS, type AgentState, type AgentTurn } from '../shared/contract'
+import { MAX_AGENT_TURNS, MAX_PERSONA_CHARS, type AgentState, type AgentTurn, type ReasoningOptions } from '../shared/contract'
 
 interface TextBlock {
   type: 'text'
@@ -37,12 +37,14 @@ interface ToolSchema {
 export interface LlmService {
   listProviders(): Array<{ id?: string; provider?: string; name?: string; label?: string }>
   listModels(provider: string): Promise<Array<{ id?: string; name?: string }>>
+  resolveModelInfo?(provider: string, model: string, signal: AbortSignal): Promise<{ reasoning?: ReasoningOptions }>
   stream(options: {
     provider: string
     model: string
     system: string
     messages: LlmMessage[]
     tools?: ToolSchema[]
+    reasoningEffort?: string
     maxTokens: number
     signal: AbortSignal
   }): AsyncIterable<LlmChunk>
@@ -80,7 +82,7 @@ export function createAgent(llm: LlmService) {
       if (turns.length > MAX_AGENT_TURNS) turns.shift()
       return turns.slice()
     },
-    async reply(provider: string, model: string, transcript: string, signal: AbortSignal) {
+    async reply(provider: string, model: string, transcript: string, signal: AbortSignal, reasoningEffort?: string) {
       const prompt = await persona
       const messages: LlmMessage[] = turns.flatMap((turn): LlmMessage[] => [
         { role: 'user', content: text(turn.transcript) },
@@ -93,6 +95,7 @@ export function createAgent(llm: LlmService) {
       const options = {
         provider, model, system: [prompt || defaultInstruction, voiceInstruction].join('\n\n'),
         messages, maxTokens: 1400, signal,
+        ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
       }
       const first = await readReply(llm.stream({ ...options, tools: [clockTool] }), signal)
       if (first.reason !== 'tool-calls') {

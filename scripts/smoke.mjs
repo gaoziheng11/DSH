@@ -15,6 +15,7 @@ const host = await import(new URL('../' + manifest.exports['.'], import.meta.url
 const clientCode = await readFile(new URL('../' + manifest.exports['./client'], import.meta.url), 'utf8')
 const healthPath = '/voice-pet/v1/health'
 const modelsPath = '/voice-pet/v1/models'
+const reasoningPath = '/voice-pet/v1/reasoning?provider=smoke&model='
 const listenPath = '/voice-pet/v1/listen?session='
 const transcribePath = '/voice-pet/v1/transcribe?asr=deepseek'
 const workletPath = '/voice-pet/v1/microphone.js'
@@ -27,7 +28,7 @@ const reply = '你好，我已经听到了你的声音。'
 await checkHost()
 checkClient()
 await checkSegmentation()
-console.log('Smoke checks passed: Host routes, native voice detection, long-utterance segmentation, turn cancellation, persona persistence, conversation resets, clock tool, client loader, sidebar, and panel rendering.')
+console.log('Smoke checks passed: Host routes, native voice detection, long-utterance segmentation, model reasoning controls, turn cancellation, persona persistence, conversation resets, clock tool, client loader, sidebar, and panel rendering.')
 if (speechCheck) console.log('Native speech passed: a Mandarin fixture was transcribed, sent to the LLM stub, and synthesized as WAV.')
 
 async function checkSegmentation() {
@@ -76,6 +77,11 @@ async function checkHost() {
   const routes = new Map()
   let dispose
   let modelCalls = 0
+  const requestedEfforts = []
+  const reasoning = {
+    defaultEffort: 'high',
+    efforts: ['off', 'low', 'high', 'max'].map((id) => ({ id, name: id })),
+  }
   let transcript = '这是一段测试。'
   let spoken = reply
   let expectNewConversation = false
@@ -110,8 +116,13 @@ async function checkHost() {
     llm: {
       listProviders: () => [{ id: 'smoke', name: 'Smoke' }],
       listModels: async () => [{ id: 'smoke-model', name: 'Smoke model' }],
-      async *stream({ messages, provider, model, system, tools, signal }) {
+      async resolveModelInfo(provider, model) {
+        assert.equal(provider, 'smoke')
+        return model === 'smoke-model' ? { reasoning } : {}
+      },
+      async *stream({ messages, provider, model, system, tools, signal, reasoningEffort }) {
         modelCalls += 1
+        requestedEfforts.push(reasoningEffort)
         assert.equal(provider, 'smoke')
         assert.equal(model, 'smoke-model')
         assert.equal(messages[0].role, 'user')
@@ -151,7 +162,7 @@ async function checkHost() {
     },
   }
   host.apply(ctx)
-  assert.equal(routes.size, 9)
+  assert.equal(routes.size, 10)
   globalThis.fetch = async (input, options) => {
     const url = new URL(input)
     if (url.origin !== 'https://api.deepseek.com') return await nativeFetch(input, options)
@@ -193,6 +204,9 @@ async function checkHost() {
     assert.equal(options.provider, 'smoke')
     assert.deepEqual(options.agent, { persona: '', turns: [] })
     assert.deepEqual(options.models, [{ id: 'smoke-model', name: 'Smoke model' }])
+    assert.deepEqual(await (await fetch(baseUrl + reasoningPath + 'smoke-model')).json(), reasoning)
+    assert.deepEqual(await (await fetch(baseUrl + reasoningPath + 'no-reasoning')).json(), { efforts: [] })
+    assert.equal((await fetch(baseUrl + reasoningPath)).status, 400)
     assert.equal(options.speech.vadReady, true)
     const worklet = await fetch(baseUrl + workletPath)
     assert.match(worklet.headers.get('content-type'), /javascript/)
@@ -264,8 +278,12 @@ async function checkHost() {
     transcript = '测试。'
     const lastSegment = await (await transcribe(Buffer.alloc(32_000))).json()
     assert.equal(modelCalls, before)
-    const output = await textTurn(firstSegment.transcript + lastSegment.transcript)
+    const unsupported = await textTurn('不支持的等级。', '&reasoningEffort=medium')
+    assert.equal(unsupported.status, 400)
+    assert.equal(modelCalls, before)
+    const output = await textTurn(firstSegment.transcript + lastSegment.transcript, '&reasoningEffort=off')
     const cloud = await output.json()
+    assert.equal(requestedEfforts.at(-1), 'off')
     assert.equal(modelCalls, before + 1)
     assert.equal(output.status, 200)
     assert.equal(cloud.transcript, '这是一段测试。')
@@ -287,7 +305,8 @@ async function checkHost() {
     assert.equal((await (await fetch(baseUrl + modelsPath)).json()).agent.turns.length, 1)
 
     transcript = '几点了？'
-    const clock = await (await cloudTurn()).json()
+    const clock = await (await cloudTurn('&reasoningEffort=low')).json()
+    assert.deepEqual(requestedEfforts.slice(-2), ['low', 'low'])
     assert.equal(clock.error, undefined)
     assert.equal(clock.usedClock, true)
     assert.equal(clock.turns.length, 2)
@@ -297,6 +316,7 @@ async function checkHost() {
     transcript = '开启新话题。'
     expectNewConversation = true
     const fresh = await (await cloudTurn()).json()
+    assert.equal(requestedEfforts.at(-1), undefined)
     assert.equal(fresh.error, undefined)
     assert.equal(fresh.turns.length, 1)
     const removed = await fetch(baseUrl + credentialPath, {
@@ -416,7 +436,7 @@ function checkClient() {
   assert.equal(selected, manifest.name)
 
   const view = renderToStaticMarkup(React.createElement(main.component))
-  for (const label of ['语音桌宠', '开启连续对话', '开始录音', '说话打断播报', '语音设置', '语音识别', '语音合成', '回复音色', '人格提示词', '开启新对话', '检查 Host', '检查麦克风', '播放测试音']) {
+  for (const label of ['语音桌宠', '开启连续对话', '开始录音', '说话打断播报', '语音设置', '语音识别', '语音合成', '回复音色', '思考等级', '人格提示词', '开启新对话', '检查 Host', '检查麦克风', '播放测试音']) {
     assert.ok(view.includes(label), 'Missing panel label: ' + label)
   }
 }

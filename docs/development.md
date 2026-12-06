@@ -2,11 +2,17 @@
 
 ## 当前版本
 
-`0.5.0` 支持连续语音对话和手动录音，本机与 DeepSeek 云端的识别、合成可独立切换。兼容目标为 Windows 桌面版 DSH `0.2.2-rc.5`（程序文件版本 `0.2.2.0`）。基线标签 `v0.1.0` 保留了只有 Host、麦克风和测试音检查的版本。
+`0.6.0` 增加模型思考等级选择，支持连续语音对话和手动录音，本机与 DeepSeek 云端的识别、合成可独立切换。兼容目标为 Windows 桌面版 DSH `0.2.2-rc.5`（程序文件版本 `0.2.2.0`）。基线标签 `v0.1.0` 保留了只有 Host、麦克风和测试音检查的版本。
 
 从 DSH 侧栏打开「语音桌宠」，确认模型并点击「开启连续对话」。授权麦克风后可以直接开口。检测到约 1 秒的停顿便提交当前这一轮，播报后继续聆听。开启「说话打断播报」时，桌宠可在播报中检测新一轮人声并停止当前声音。播放器申请系统回声抑制，实际表现取决于麦克风、扬声器和摆放。关闭打断后，桌宠会在播报结束再接收新的语音。
 
 「开始录音」和「结束并发送」用于手动控制。两个模式均已移除了 15 秒自动提交。连续对话开启期间，麦克风持续启用，点击「关闭连续对话」即可释放。
+
+## 模型思考等级
+
+在「语音设置 → 思考等级」选择。DeepSeek 提供「关闭」「低」「高」和「最高」。默认「跟随 DSH」，菜单会显示 DSH 提供的默认等级。选择保存在当前 DSH 界面中，按服务商和模型分别记忆。连续对话的聆听阶段可以切换，下一次提交使用新设置。
+
+`voice-routes.ts` 调用 DSH 的 `llm.resolveModelInfo` 获取所选模型的等级，接收显式等级时再次确认该模型支持。`voice-turn-api.ts` 将显式选择带入整轮请求，`agent.ts` 将其传给 `ctx.llm.stream`。同一轮调用本机时间工具后，模型的第二次请求也使用同一等级。切换等级只影响模型生成，端到端等待还包含识别、网络和语音合成。
 
 ## Agent 闭环
 
@@ -43,7 +49,7 @@ npm run smoke -- --speech
 | `npm run setup:models` | 下载约 310 MB 的两个官方模型归档，逐个验证 SHA-256 后解包到 `%USERPROFILE%\.dsh\dsh-voice-pet\models`。执行需要 Python 和 curl，模型安装后可重复运行 |
 | `npm run typecheck` | 检查 TypeScript |
 | `npm run build` | 生成 `dist/host.js`、`dist/client.js`、`dist/microphone.js` 和 `dist/speech-worker.js` |
-| `npm run smoke` | 检查本机路由、静音检测、分段转写、轮次取消、语音协议、人格、时间工具和客户端加载，运行前先构建 |
+| `npm run smoke` | 检查本机路由、静音检测、分段转写、思考等级、轮次取消、语音协议、人格、时间工具和客户端加载，运行前先构建 |
 | `npm run smoke -- --speech` | 再用 SenseVoice 随模型发布的中文样本验证 VAD、ASR、模型接口和 Kokoro WAV，模型回答使用固定测试替身 |
 | `npm run check` | 依次执行类型检查、构建和基础冒烟 |
 | `npm pack` | 自动重建并生成本地安装包 |
@@ -64,6 +70,8 @@ Silero VAD 模型随插件包分发，路径为 `assets/silero_vad.onnx`，文�
 
 ## 验证状态
 
+0.6.0 在独立 DSH Web 实例使用真实 DeepSeek 模型验证了连续对话在聆听时从「低」切到「关闭」，手动录音也使用所选等级。验证了切换模型时分别读取偏好，以及刷新页面后恢复选择。
+
 0.5.0 在独立 DSH Web 实例用模拟麦克风验证了 30 秒连续发言分段识别并只提交一轮、播报中说话打断、播报结束后自动续听、停止后释放麦克风，以及超过 15 秒的手动录音。也用真实 DeepSeek ASR、对话模型和 TTS 验证了两轮免按键对话，并测试了关闭打断时对播报期间的输入处理。实际扬声器到麦克风的回声抑制需要在使用设备上验证。
 
 Agent 版另外在独立 DSH Web profile 用真实 DeepSeek 模型验证了自定义称呼、追问前文、本机时间工具和 WAV 输出。自动检查覆盖了保存人格、清空对话及重启后读回人格。测试语音来自合成样本。
@@ -80,7 +88,7 @@ npm run setup:models
 npm run check
 npm pack
 $dshCli = 'F:\DeepseekHarnessWindows\resources\runtime\cli\bin\dsh.cmd'
-$pluginPackage = (Resolve-Path -LiteralPath '.\dsh-voice-pet-0.5.0.tgz').Path
+$pluginPackage = (Resolve-Path -LiteralPath '.\dsh-voice-pet-0.6.0.tgz').Path
 & $dshCli plugin --profile desktop add $pluginPackage
 ~~~
 

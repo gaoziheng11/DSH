@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react'
 import {
-  AGENT_PATH, MAX_AGENT_TURNS, MODELS_PATH, PANEL_ID, defaultSpeech, isCloudVoice, isLocalVoice,
-  isSpeechEngine, type AgentState, type ModelCatalog, type SpeechPreferences, type VoiceReply,
+  AGENT_PATH, MAX_AGENT_TURNS, MODELS_PATH, PANEL_ID, REASONING_PATH, defaultSpeech, isCloudVoice, isLocalVoice,
+  isSpeechEngine, type AgentState, type ModelCatalog, type ModelOption, type ReasoningOptions, type SpeechPreferences, type VoiceReply,
 } from '../shared/contract'
 import { describeError, getJson } from './panel-api'
 import { AgentSettings } from './AgentSettings'
@@ -26,6 +26,21 @@ const labels: Record<Phase, string> = {
   speaking: '正在播放回答…',
 }
 
+interface ReasoningSelection {
+  key: string
+  options?: ReasoningOptions
+  selected: string
+}
+
+const reasoningLabels = new Map([
+  ['off', '关闭'], ['none', '关闭'], ['minimal', '最低'], ['low', '低'],
+  ['medium', '中'], ['high', '高'], ['xhigh', '很高'], ['max', '最高'],
+])
+
+function effortLabel(option: ModelOption): string {
+  return reasoningLabels.get(option.id) ?? option.name
+}
+
 interface ConversationProps {
   disabled: boolean
   onActiveChange(active: boolean): void
@@ -37,6 +52,7 @@ const interruptKey = PANEL_ID + ':voice-interrupt'
 export function VoiceConversation({ disabled, onActiveChange }: ConversationProps) {
   const active = useRef<Session | null>(null)
   const transcriptPane = useRef<HTMLDivElement>(null)
+  const latestEffort = useRef<string | undefined>(undefined)
   const [phase, setPhase] = useState<Phase>('idle')
   const [elapsed, setElapsed] = useState(0)
   const [continuous, setContinuous] = useState(false)
@@ -51,6 +67,7 @@ export function VoiceConversation({ disabled, onActiveChange }: ConversationProp
   const [catalog, setCatalog] = useState<ModelCatalog>()
   const [requested, setRequested] = useState('')
   const [model, setModel] = useState('')
+  const [reasoning, setReasoning] = useState<ReasoningSelection>()
   const [attempt, setAttempt] = useState(0)
   const [loading, setLoading] = useState(true)
   const [catalogError, setCatalogError] = useState('')
@@ -93,6 +110,50 @@ export function VoiceConversation({ disabled, onActiveChange }: ConversationProp
     return () => controller.abort()
   }, [requested, attempt])
 
+  const provider = catalog?.provider ?? ''
+  const reasoningKey = provider && model ? PANEL_ID + ':reasoning:' + JSON.stringify([provider, model]) : ''
+  const selection = reasoning?.key === reasoningKey ? reasoning : undefined
+  const reasoningEffort = selection?.selected || undefined
+  const readingEffort = !!reasoningKey && !selection
+  useEffect(() => {
+    latestEffort.current = reasoningEffort
+  }, [reasoningEffort])
+
+  useEffect(() => {
+    if (!reasoningKey) return
+    const controller = new AbortController()
+    setReasoning(undefined)
+    const params = new URLSearchParams({ provider, model })
+    void getJson<ReasoningOptions>(REASONING_PATH + '?' + params, {
+      signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)]),
+    }).then((options) => {
+      if (controller.signal.aborted) return
+      let saved: string | null = null
+      try {
+        saved = localStorage.getItem(reasoningKey)
+      } catch {
+        // DSH still provides the default when browser storage is unavailable.
+      }
+      const selected = options.efforts.find(({ id }) => id === saved)?.id ?? ''
+      setReasoning({ key: reasoningKey, options, selected })
+    }).catch(() => {
+      if (!controller.signal.aborted) setReasoning({ key: reasoningKey, selected: '' })
+    })
+    return () => controller.abort()
+  }, [provider, model, reasoningKey, attempt])
+
+  function changeReasoning(value: string) {
+    if (!selection?.options) return
+    latestEffort.current = value || undefined
+    setReasoning({ ...selection, selected: value })
+    try {
+      if (value) localStorage.setItem(reasoningKey, value)
+      else localStorage.removeItem(reasoningKey)
+    } catch {
+      // 当前面板仍然可以使用本次选择。
+    }
+  }
+
   const turns = catalog?.agent.turns
   useEffect(() => {
     const panel = transcriptPane.current
@@ -103,7 +164,7 @@ export function VoiceConversation({ disabled, onActiveChange }: ConversationProp
     || (speech.tts === 'local' && !catalog.speech.localTts))
   const cloudMissing = catalog && (speech.asr === 'deepseek' || speech.tts === 'deepseek')
     && catalog.speech.credentialSource === 'none'
-  const ready = !!catalog?.provider && !!model && !loading && !catalogError && !localMissing && !cloudMissing
+  const ready = !!catalog?.provider && !!model && !loading && !readingEffort && !catalogError && !localMissing && !cloudMissing
 
   function changeSpeech(value: SpeechPreferences) {
     setSpeech(value)
@@ -149,6 +210,7 @@ export function VoiceConversation({ disabled, onActiveChange }: ConversationProp
     try {
       await startContinuousVoice({
         provider: catalog.provider, model, speech, interrupt,
+        getReasoningEffort: () => latestEffort.current,
         phase(value) {
           if (active.current !== session) return
           if (value === 'recording') {
@@ -204,7 +266,9 @@ export function VoiceConversation({ disabled, onActiveChange }: ConversationProp
       const transcript = await transcribeRecording(pcm, speech.asr, signal)
       signal.throwIfAborted()
       round.submitted = true
-      const answer = await replyToText(transcript, { provider: catalog.provider, model, speech }, round.id, signal)
+      const answer = await replyToText(transcript, {
+        provider: catalog.provider, model, speech, reasoningEffort,
+      }, round.id, signal)
       round.submitted = false
       if (active.current !== round) return
       acceptAnswer(answer)
@@ -243,8 +307,13 @@ export function VoiceConversation({ disabled, onActiveChange }: ConversationProp
     }
   }
 
-  const status = phase !== 'idle' ? labels[phase] : loading ? '正在读取模型…' : ready ? labels.idle : '请检查语音设置'
+  const status = phase !== 'idle' ? labels[phase] : loading ? '正在读取模型…'
+    : readingEffort ? '正在读取思考等级…' : ready ? labels.idle : '请检查语音设置'
   const controlsDisabled = loading || agentBusy || phase !== 'idle'
+  const effortOptions = selection?.options?.efforts ?? []
+  const dshEffort = effortOptions.find(({ id }) => id === selection?.options?.defaultEffort)
+  const dshDefault = dshEffort ? '跟随 DSH（' + effortLabel(dshEffort) + '）' : '跟随 DSH'
+  const effortDisabled = disabled || loading || agentBusy || !effortOptions.length || (phase !== 'idle' && phase !== 'listening')
 
   return (
     <>
@@ -326,6 +395,14 @@ export function VoiceConversation({ disabled, onActiveChange }: ConversationProp
               </select>
             </label>
           </div>
+          <label className="dvp-field">思考等级
+            <select value={reasoningEffort ?? ''} disabled={effortDisabled}
+              onChange={(event) => changeReasoning(event.target.value)}>
+              <option value="">{readingEffort ? '正在读取…'
+                : selection && !selection.options ? '读取失败 · 跟随 DSH' : dshDefault}</option>
+              {effortOptions.map((option) => <option key={option.id} value={option.id}>{effortLabel(option)}</option>)}
+            </select>
+          </label>
           <label className="dvp-toggle">
             <input type="checkbox" checked={interrupt} disabled={controlsDisabled} onChange={(event) => {
               setInterrupt(event.target.checked)

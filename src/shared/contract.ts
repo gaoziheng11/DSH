@@ -1,6 +1,7 @@
 export const PANEL_ID = 'dsh-voice-pet'
 export const HEALTH_PATH = '/voice-pet/v1/health'
 export const MODELS_PATH = '/voice-pet/v1/models'
+export const REASONING_PATH = '/voice-pet/v1/reasoning'
 export const TURN_PATH = '/voice-pet/v1/turn'
 export const TRANSCRIBE_PATH = '/voice-pet/v1/transcribe'
 export const CANCEL_TURN_PATH = '/voice-pet/v1/cancel-turn'
@@ -51,6 +52,11 @@ export interface HostHealth {
 export interface ModelOption {
   id: string
   name: string
+}
+
+export interface ReasoningOptions {
+  efforts: readonly ModelOption[]
+  defaultEffort?: string
 }
 
 export type CredentialSource = 'plugin' | 'dsh' | 'none'

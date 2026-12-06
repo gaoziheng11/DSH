@@ -8,6 +8,7 @@ export type ContinuousPhase = 'listening' | 'recording' | 'processing' | 'speaki
 
 interface Settings extends VoiceTurnOptions {
   interrupt: boolean
+  getReasoningEffort(): string | undefined
   phase(value: ContinuousPhase): void
   result(answer: VoiceReply): void
   error(error: unknown): void
@@ -118,7 +119,9 @@ export async function startContinuousVoice(settings: Settings, signal: AbortSign
         return
       }
       current.submitted = true
-      const reply = await replyToText(transcript, settings, current.id, current.controller.signal)
+      const reply = await replyToText(transcript, {
+        ...settings, reasoningEffort: settings.getReasoningEffort(),
+      }, current.id, current.controller.signal)
       current.submitted = false
       if (signal.aborted || current !== round) return
       settings.result(reply)

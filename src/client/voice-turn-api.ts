@@ -8,6 +8,7 @@ export interface VoiceTurnOptions {
   provider: string
   model: string
   speech: SpeechPreferences
+  reasoningEffort?: string
 }
 
 export const segmentOverlap = 3 * VAD_FRAME_BYTES
@@ -60,13 +61,14 @@ export async function transcribeRecording(pcm: ArrayBuffer, engine: SpeechPrefer
   return transcript
 }
 
-export function replyToText(transcript: string, { provider, model, speech }: VoiceTurnOptions, id: string, signal: AbortSignal) {
+export function replyToText(transcript: string, { provider, model, speech, reasoningEffort }: VoiceTurnOptions, id: string, signal: AbortSignal) {
   if (!transcript) throw new Error('没听清楚，请靠近麦克风再说一次。')
   if (transcript.length > MAX_TRANSCRIPT_CHARS) throw new Error('这次说的话超出了单轮文本容量，请分成几轮。')
   const params = new URLSearchParams({
     turnId: id, provider, model, asr: speech.asr, tts: speech.tts,
     localVoice: String(speech.localVoice), cloudVoice: speech.cloudVoice,
   })
+  if (reasoningEffort !== undefined) params.set('reasoningEffort', reasoningEffort)
   return duringTurn<VoiceReply>(
     TURN_PATH + '?' + params,
     { 'Content-Type': 'application/json', 'X-Voice-Pet-Request': 'turn' },

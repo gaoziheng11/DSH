@@ -1,8 +1,8 @@
 import {
   AGENT_PATH, CANCEL_TURN_PATH, CREDENTIAL_PATH, MAX_PCM_BYTES, MAX_PERSONA_CHARS, MAX_TRANSCRIPT_CHARS,
-  MODELS_PATH, SAMPLE_RATE, TRANSCRIBE_PATH, TURN_PATH,
+  MODELS_PATH, REASONING_PATH, SAMPLE_RATE, TRANSCRIBE_PATH, TURN_PATH,
   defaultSpeech, isCloudVoice, isLocalVoice, isSpeechEngine,
-  type ModelCatalog, type ModelOption, type SpeechPreferences, type VoiceReply,
+  type ModelCatalog, type ModelOption, type ReasoningOptions, type SpeechPreferences, type VoiceReply,
 } from '../shared/contract'
 import { SpeechProcess } from './speech-process'
 import { acceptLocal, query, readBody, readJson, sendJson, type RouteHandler } from './http'
@@ -69,6 +69,33 @@ export function createVoiceRoutes(llm: LlmService, credentials: () => Credential
     }
   }
 
+  async function reasoningOptions(provider: string, model: string, signal: AbortSignal): Promise<ReasoningOptions> {
+    const info = await llm.resolveModelInfo?.(provider, model, signal)
+    return info?.reasoning ?? { efforts: [] }
+  }
+
+  const reasoning: RouteHandler = async (request, response) => {
+    if (!acceptLocal(request, response, 'GET')) return
+    const params = query(request)
+    const provider = params.get('provider') ?? ''
+    const model = params.get('model') ?? ''
+    if (!validModel(provider, model)) {
+      sendJson(response, 400, { error: '请选择 DSH 已配置的模型。' })
+      return
+    }
+    try {
+      const signal = AbortSignal.any([lifecycle.signal, AbortSignal.timeout(8000)])
+      const options = await reasoningOptions(provider, model, signal)
+      sendJson(response, 200, options)
+    } catch {
+      sendJson(response, 502, { error: '暂时无法读取这个模型的思考等级。' })
+    }
+  }
+
+  function validModel(provider: string, model: string): boolean {
+    return !!model && model.length <= 256 && getProviders(llm).some((entry) => entry.id === provider)
+  }
+
   const turn: RouteHandler = async (request, response) => {
     if (!acceptLocal(request, response, 'POST')) return
     const fromText = request.headers['content-type'] === 'application/json'
@@ -86,8 +113,13 @@ export function createVoiceRoutes(llm: LlmService, credentials: () => Credential
     const params = query(request)
     const provider = params.get('provider') || ''
     const model = params.get('model') || ''
-    if (!model || model.length > 256 || !getProviders(llm).some((entry) => entry.id === provider)) {
+    if (!validModel(provider, model)) {
       sendJson(response, 400, { error: '请选择 DSH 已配置的模型。' })
+      return
+    }
+    const reasoningEffort = params.get('reasoningEffort') ?? undefined
+    if (reasoningEffort !== undefined && (!reasoningEffort || reasoningEffort.length > 128)) {
+      sendJson(response, 400, { error: '思考等级无效。' })
       return
     }
     const settings = parseSpeech(params)
@@ -120,6 +152,16 @@ export function createVoiceRoutes(llm: LlmService, credentials: () => Credential
     }
 
     try {
+      if (reasoningEffort !== undefined) {
+        stage = 'llm'
+        const options = await reasoningOptions(provider, model, AbortSignal.any([signal, AbortSignal.timeout(8000)]))
+        signal.throwIfAborted()
+        if (!options.efforts.some(({ id }) => id === reasoningEffort)) {
+          sendJson(response, 400, { error: '当前模型不支持这个思考等级，请刷新模型后重新选择。' })
+          return
+        }
+        stage = 'asr'
+      }
       const useCloud = (!fromText && settings.asr === 'deepseek') || settings.tts === 'deepseek'
       const key = useCloud ? await resolveSpeechKey(credentials()) : undefined
       signal.throwIfAborted()
@@ -156,7 +198,7 @@ export function createVoiceRoutes(llm: LlmService, credentials: () => Credential
       }
 
       stage = 'llm'
-      const answer = await agent.reply(provider, model, result.transcript, signal)
+      const answer = await agent.reply(provider, model, result.transcript, signal, reasoningEffort)
       result.reply = answer.reply
       result.usedClock = answer.usedClock
       stage = 'tts'
@@ -323,6 +365,7 @@ export function createVoiceRoutes(llm: LlmService, credentials: () => Credential
   return {
     routes: [
       { path: MODELS_PATH, handler: catalog },
+      { path: REASONING_PATH, handler: reasoning },
       { path: TURN_PATH, handler: turn },
       { path: TRANSCRIBE_PATH, handler: transcribe },
       { path: CANCEL_TURN_PATH, handler: cancelTurn },
