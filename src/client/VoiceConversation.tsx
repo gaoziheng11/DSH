@@ -1,9 +1,10 @@
 import React, { useEffect, useRef, useState } from 'react'
 import {
-  MAX_SECONDS, MODELS_PATH, PANEL_ID, TURN_PATH, defaultSpeech, isCloudVoice, isLocalVoice,
-  isSpeechEngine, type ModelCatalog, type SpeechPreferences, type VoiceReply,
+  AGENT_PATH, MAX_AGENT_TURNS, MAX_SECONDS, MODELS_PATH, PANEL_ID, TURN_PATH, defaultSpeech, isCloudVoice, isLocalVoice,
+  isSpeechEngine, type AgentState, type ModelCatalog, type SpeechPreferences, type VoiceReply,
 } from '../shared/contract'
 import { describeError, getJson } from './panel-api'
+import { AgentSettings } from './AgentSettings'
 import { SpeechSettings } from './SpeechSettings'
 import { startVoiceAudio, type VoiceAudio } from './voice-audio'
 
@@ -33,6 +34,7 @@ const preferencesKey = PANEL_ID + ':speech-preferences'
 
 export function VoiceConversation({ disabled, onActiveChange }: ConversationProps) {
   const active = useRef<Round | null>(null)
+  const transcriptPane = useRef<HTMLDivElement>(null)
   const [phase, setPhase] = useState<Phase>('idle')
   const [elapsed, setElapsed] = useState(0)
   const [speech, setSpeech] = useState(loadSpeechPreferences)
@@ -44,6 +46,8 @@ export function VoiceConversation({ disabled, onActiveChange }: ConversationProp
   const [catalogError, setCatalogError] = useState('')
   const [result, setResult] = useState<VoiceReply>()
   const [error, setError] = useState('')
+  const [agentBusy, setAgentBusy] = useState(false)
+  const [agentNotice, setAgentNotice] = useState('')
 
   useEffect(() => () => {
     const round = active.current
@@ -79,6 +83,12 @@ export function VoiceConversation({ disabled, onActiveChange }: ConversationProp
     return () => controller.abort()
   }, [requested, attempt])
 
+  const turns = catalog?.agent.turns
+  useEffect(() => {
+    const panel = transcriptPane.current
+    if (panel) panel.scrollTop = panel.scrollHeight
+  }, [turns])
+
   const localMissing = catalog && ((speech.asr === 'local' && !catalog.speech.localAsr)
     || (speech.tts === 'local' && !catalog.speech.localTts))
   const cloudMissing = catalog && (speech.asr === 'deepseek' || speech.tts === 'deepseek')
@@ -103,11 +113,12 @@ export function VoiceConversation({ disabled, onActiveChange }: ConversationProp
   }
 
   async function start() {
-    if (disabled || active.current || !ready) return
+    if (disabled || agentBusy || active.current || !ready) return
     const round: Round = { controller: new AbortController(), submitted: false }
     active.current = round
     onActiveChange(true)
     setError('')
+    setAgentNotice('')
     setResult(undefined)
     setElapsed(0)
     setPhase('opening')
@@ -146,6 +157,10 @@ export function VoiceConversation({ disabled, onActiveChange }: ConversationProp
       })
       if (active.current !== round) return
       setResult(answer)
+      if (answer.turns) {
+        const next = answer.turns
+        setCatalog((previous) => previous && ({ ...previous, agent: { ...previous.agent, turns: next } }))
+      }
       if (answer.audio) {
         setPhase('speaking')
         await round.audio.play(answer.audio)
@@ -157,8 +172,32 @@ export function VoiceConversation({ disabled, onActiveChange }: ConversationProp
     }
   }
 
+  async function updateAgent(action: 'save' | 'reset', persona?: string): Promise<boolean> {
+    if (agentBusy || phase !== 'idle' || loading) return false
+    setAgentBusy(true)
+    setAgentNotice('')
+    setError('')
+    try {
+      const agent = await getJson<AgentState>(AGENT_PATH, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Voice-Pet-Request': 'agent' },
+        body: JSON.stringify({ action, persona }),
+        signal: AbortSignal.timeout(8000),
+      })
+      setCatalog((previous) => previous && ({ ...previous, agent }))
+      setResult(undefined)
+      setAgentNotice(action === 'save' ? '人格已保存，已开启新对话。' : '已开启新对话。')
+      return true
+    } catch (cause) {
+      setError(describeError(cause))
+      return false
+    } finally {
+      setAgentBusy(false)
+    }
+  }
+
   const status = phase !== 'idle' ? labels[phase] : loading ? '正在读取模型…' : ready ? labels.idle : '请检查语音设置'
-  const controlsDisabled = loading || phase !== 'idle'
+  const controlsDisabled = loading || agentBusy || phase !== 'idle'
 
   return (
     <>
@@ -182,7 +221,7 @@ export function VoiceConversation({ disabled, onActiveChange }: ConversationProp
             <span className="dvp-status" role="status">{status}</span>
             {phase === 'recording' && <span className="dvp-muted" aria-live="off">录音 {elapsed} / {MAX_SECONDS} 秒</span>}
             <div className="dvp-actions">
-              {phase === 'idle' && <button className="dvp-primary" type="button" disabled={disabled || !ready}
+              {phase === 'idle' && <button className="dvp-primary" type="button" disabled={disabled || agentBusy || !ready}
                 onClick={() => void start()}>开始录音</button>}
               {phase === 'recording' && <button className="dvp-primary" type="button"
                 onClick={() => void finish()}>结束并发送</button>}
@@ -191,11 +230,25 @@ export function VoiceConversation({ disabled, onActiveChange }: ConversationProp
               }}>{phase === 'speaking' ? '停止播报' : '取消'}</button>}
             </div>
           </div>
-          <div className="dvp-utterances" aria-live="polite">
+          <div className="dvp-chat-heading">
+            <h2>当前对话</h2>
+            <button type="button" disabled={controlsDisabled || !catalog}
+              onClick={() => void updateAgent('reset')}>开启新对话</button>
+          </div>
+          <div className="dvp-utterances" ref={transcriptPane} aria-live="polite">
+            {(turns ?? []).map((turn, index) => <React.Fragment key={index}>
+              <div className="dvp-message"><strong>你说</strong><p>{turn.transcript}</p></div>
+              <div className="dvp-message" data-side="pet"><strong>桌宠</strong><p>{turn.reply}</p>
+                {turn.usedClock && <small className="dvp-muted">已查询本机时间</small>}
+              </div>
+            </React.Fragment>)}
             {(error || result?.error) && <p role="alert" className="dvp-error">{error || result?.error}</p>}
-            {result?.transcript && <div className="dvp-message"><strong>你说</strong><p>{result.transcript}</p></div>}
-            {result?.reply && <div className="dvp-message" data-side="pet"><strong>桌宠</strong><p>{result.reply}</p></div>}
-            {!result && !error && <p className="dvp-muted">识别文字和桌宠回复会显示在这里。</p>}
+            {result?.transcript && !result.turns && <div className="dvp-message">
+              <strong>你说</strong><p>{result.transcript}</p>
+            </div>}
+            {agentNotice && <p className="dvp-muted" role="status">{agentNotice}</p>}
+            {!turns?.length && !result && !error && !agentNotice
+              && <p className="dvp-muted">桌宠会参考当前对话最近 {MAX_AGENT_TURNS} 轮。</p>}
           </div>
         </section>
 
@@ -221,6 +274,8 @@ export function VoiceConversation({ disabled, onActiveChange }: ConversationProp
               </select>
             </label>
           </div>
+          <AgentSettings agent={catalog?.agent} disabled={controlsDisabled || !catalog}
+            onSave={(prompt) => updateAgent('save', prompt)} />
           {catalogError && <p role="alert" className="dvp-error">{catalogError}</p>}
           {!loading && !catalogError && !model && <p className="dvp-muted">请选择或配置一个可用的 DSH 模型。</p>}
           {localMissing && <p className="dvp-muted">所选本机语音模型未就绪，请运行 npm run setup:models 后刷新。</p>}

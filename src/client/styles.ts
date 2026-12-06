@@ -37,16 +37,19 @@ export const styles = `
 @keyframes dvp-pulse { 50% { box-shadow: 0 0 0 8px var(--glow); } }
 .dvp-actions, .dvp-small-actions { display: flex; justify-content: center; gap: 8px; flex-wrap: wrap; }
 .dvp-small-actions { justify-content: flex-start; margin-top: 8px; }
-.dvp button, .dvp select, .dvp input { font: inherit; color: var(--ink); border: 1px solid var(--line);
+.dvp button, .dvp select, .dvp input, .dvp textarea { font: inherit; color: var(--ink); border: 1px solid var(--line);
   border-radius: 9px; background: var(--card); padding: 8px 10px; font-size: 13px; }
 .dvp button { font-weight: 650; cursor: pointer; }
 .dvp button:not(:disabled):hover { border-color: var(--teal); }
-.dvp :is(button,input,select,summary):focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }
-.dvp button:disabled, .dvp select:disabled, .dvp input:disabled { opacity: .55; cursor: default; }
+.dvp :is(button,input,select,summary,textarea):focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }
+.dvp button:disabled, .dvp select:disabled, .dvp input:disabled, .dvp textarea:disabled { opacity: .55; cursor: default; }
 .dvp button.dvp-primary { background: var(--primary); border-color: var(--primary); color: var(--primary-ink);
   padding: 12px 23px; font-size: 14px; min-width: 128px; }
 .dvp button.dvp-primary:not(:disabled):hover { filter: brightness(1.12); }
-.dvp-utterances { display: grid; gap: 10px; padding-top: 15px; }
+.dvp-chat-heading { display:flex; justify-content:space-between; align-items:center; gap:8px; margin-top:17px; }
+.dvp-utterances { display: grid; gap: 10px; padding-top: 9px; max-height: 340px; overflow: auto; }
+.dvp textarea { width: 100%; resize: vertical; min-height: 92px; line-height: 1.5; }
+.dvp-message small { display: block; margin-top: 4px; }
 .dvp-message { border: 1px solid var(--line); border-radius: 13px; padding: 11px 13px; overflow-wrap: anywhere; }
 .dvp-message[data-side="pet"] { background: var(--inset); }
 .dvp-message strong { font-size: 12px; color: var(--teal); }

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
-import { readFile } from 'node:fs/promises'
-import { homedir } from 'node:os'
+import { mkdtemp, readFile, rmdir, unlink } from 'node:fs/promises'
+import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createServer } from 'node:http'
 import { runInNewContext } from 'node:vm'
@@ -13,6 +13,7 @@ const host = await import(new URL('../' + manifest.exports['.'], import.meta.url
 const clientCode = await readFile(new URL('../' + manifest.exports['./client'], import.meta.url), 'utf8')
 const healthPath = '/voice-pet/v1/health'
 const modelsPath = '/voice-pet/v1/models'
+const agentPath = '/voice-pet/v1/agent'
 const credentialPath = '/voice-pet/v1/credential'
 const turnPath = '/voice-pet/v1/turn?provider=smoke&model=smoke-model'
 const speechCheck = process.argv.includes('--speech')
@@ -20,7 +21,7 @@ const reply = '你好，我已经听到了你的声音。'
 
 await checkHost()
 checkClient()
-console.log('Smoke checks passed: Host routes, model catalog, disposal, client loader, sidebar, and panel rendering.')
+console.log('Smoke checks passed: Host routes, model catalog, persona persistence, conversation resets, clock tool, client loader, sidebar, and panel rendering.')
 if (speechCheck) console.log('Native speech passed: a Mandarin fixture was transcribed, sent to the LLM stub, and synthesized as WAV.')
 
 async function checkHost() {
@@ -30,6 +31,14 @@ async function checkHost() {
   const routes = new Map()
   let dispose
   let modelCalls = 0
+  let transcript = '这是一段测试。'
+  let spoken = reply
+  let expectNewConversation = false
+  const persona = '你叫小墨，请称呼用户为队长。'
+  const temp = await mkdtemp(join(tmpdir(), 'dsh-voice-pet-agent-smoke-'))
+  const stateFile = join(temp, 'agent.json')
+  const prior = process.env.DSH_VOICE_PET_AGENT_PATH
+  process.env.DSH_VOICE_PET_AGENT_PATH = stateFile
   const values = new Map()
   const cloudCalls = []
   const nativeFetch = globalThis.fetch
@@ -40,7 +49,7 @@ async function checkHost() {
     async set(ref, value) { values.set(ref, value) },
     async unset(ref) { values.delete(ref) },
   }
-  host.apply({
+  const ctx = {
     effect(start) {
       dispose = start()
     },
@@ -55,19 +64,43 @@ async function checkHost() {
     llm: {
       listProviders: () => [{ id: 'smoke', name: 'Smoke' }],
       listModels: async () => [{ id: 'smoke-model', name: 'Smoke model' }],
-      async *stream({ messages, provider, model }) {
+      async *stream({ messages, provider, model, system, tools }) {
         modelCalls += 1
         assert.equal(provider, 'smoke')
         assert.equal(model, 'smoke-model')
         assert.equal(messages[0].role, 'user')
         assert.equal(messages[0].content[0].type, 'text')
         assert.ok(messages[0].content[0].text.length > 1)
-        yield { type: 'text-delta', text: reply }
+        if (transcript === '几点了？') {
+          assert.ok(system.includes(persona))
+          assert.equal(messages[0].content[0].text, '这是一段测试。')
+          assert.equal(messages[1].content[0].text, reply)
+          if (tools) {
+            assert.equal(tools[0].name, 'get_local_time')
+            yield { type: 'block-end', index: 0, block: {
+              type: 'tool-call', id: 'clock-test', name: 'get_local_time', arguments: '{}',
+            } }
+            yield { type: 'finish', reason: { kind: 'tool-calls' } }
+            return
+          }
+          const tool = messages.at(-1)
+          assert.equal(tool.role, 'tool')
+          assert.equal(tool.toolCallId, 'clock-test')
+          assert.match(tool.content[0].text, /\d{4}/)
+          spoken = '队长，本机时间已查询。'
+        }
+        if (expectNewConversation) {
+          assert.equal(messages.length, 1)
+          assert.ok(system.includes(persona))
+        }
+
+        yield { type: 'text-delta', text: spoken }
         yield { type: 'finish', reason: { kind: 'stop' } }
       },
     },
-  })
-  assert.equal(routes.size, 4)
+  }
+  host.apply(ctx)
+  assert.equal(routes.size, 5)
   globalThis.fetch = async (input, options) => {
     const url = new URL(input)
     if (url.origin !== 'https://api.deepseek.com') return await nativeFetch(input, options)
@@ -79,9 +112,9 @@ async function checkHost() {
       const wav = Buffer.from(await file.arrayBuffer())
       assert.equal(wav.toString('ascii', 0, 4), 'RIFF')
       assert.equal(wav.readUInt32LE(24), 16000)
-      return Response.json({ text: '这是一段测试。' })
+      return Response.json({ text: transcript })
     }
-    assert.deepEqual(JSON.parse(options.body), { text: reply, voice_id: 'tide', format: 'pcm', filter_markdown: true })
+    assert.deepEqual(JSON.parse(options.body), { text: spoken, voice_id: 'tide', format: 'pcm', filter_markdown: true })
     return new Response(new Uint8Array(12000), { headers: { 'Content-Type': 'audio/pcm' } })
   }
 
@@ -107,6 +140,7 @@ async function checkHost() {
     assert.equal(catalog.status, 200)
     const options = await catalog.json()
     assert.equal(options.provider, 'smoke')
+    assert.deepEqual(options.agent, { persona: '', turns: [] })
     assert.deepEqual(options.models, [{ id: 'smoke-model', name: 'Smoke model' }])
 
     const forbidden = await fetch(baseUrl + turnPath, {
@@ -151,6 +185,14 @@ async function checkHost() {
     assert.equal(JSON.parse(metadata).credentialSource, 'plugin')
     assert.ok(!metadata.includes(mockKey))
     assert.equal((await cloudTurn('&localVoice=999')).status, 400)
+    const agent = (data) => fetch(baseUrl + agentPath, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Voice-Pet-Request': 'agent' },
+      body: JSON.stringify(data),
+    })
+    const saved = await agent({ action: 'save', persona })
+    assert.deepEqual(await saved.json(), { persona, turns: [] })
+    assert.deepEqual(JSON.parse(await readFile(stateFile, 'utf8')), { persona })
     const output = await cloudTurn()
     const cloud = await output.json()
     assert.equal(output.status, 200)
@@ -161,6 +203,21 @@ async function checkHost() {
     assert.equal(wav.toString('ascii', 0, 4), 'RIFF')
     assert.equal(wav.readUInt32LE(24), 24000)
     assert.deepEqual(cloudCalls, ['/v1/tools/asr', '/v1/tools/tts'])
+    assert.equal(cloud.turns.length, 1)
+
+    transcript = '几点了？'
+    const clock = await (await cloudTurn()).json()
+    assert.equal(clock.error, undefined)
+    assert.equal(clock.usedClock, true)
+    assert.equal(clock.turns.length, 2)
+    assert.equal(clock.turns[1].reply, spoken)
+    assert.deepEqual(await (await agent({ action: 'reset' })).json(), { persona, turns: [] })
+
+    transcript = '开启新话题。'
+    expectNewConversation = true
+    const fresh = await (await cloudTurn()).json()
+    assert.equal(fresh.error, undefined)
+    assert.equal(fresh.turns.length, 1)
     const removed = await fetch(baseUrl + credentialPath, {
       method: 'POST', headers: setupHeaders, body: JSON.stringify({ action: 'remove' }),
     })
@@ -169,9 +226,16 @@ async function checkHost() {
     dispose()
     assert.equal((await fetch(baseUrl + healthPath)).status, 404)
     assert.equal((await fetch(baseUrl + modelsPath)).status, 404)
+    host.apply(ctx)
+    const restarted = await (await fetch(baseUrl + modelsPath)).json()
+    assert.deepEqual(restarted.agent, { persona, turns: [] })
   } finally {
     globalThis.fetch = nativeFetch
     dispose?.()
+    if (prior === undefined) delete process.env.DSH_VOICE_PET_AGENT_PATH
+    else process.env.DSH_VOICE_PET_AGENT_PATH = prior
+    await unlink(stateFile).catch(() => {})
+    await rmdir(temp)
     await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()))
   }
 }
@@ -240,7 +304,7 @@ function checkClient() {
   assert.equal(selected, manifest.name)
 
   const view = renderToStaticMarkup(React.createElement(main.component))
-  for (const label of ['语音桌宠', '开始录音', '语音设置', '语音识别', '语音合成', '回复音色', '检查 Host', '检查麦克风', '播放测试音']) {
+  for (const label of ['语音桌宠', '开始录音', '语音设置', '语音识别', '语音合成', '回复音色', '人格提示词', '开启新对话', '检查 Host', '检查麦克风', '播放测试音']) {
     assert.ok(view.includes(label), 'Missing panel label: ' + label)
   }
 }

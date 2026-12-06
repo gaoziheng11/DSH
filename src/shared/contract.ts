@@ -2,6 +2,9 @@ export const PANEL_ID = 'dsh-voice-pet'
 export const HEALTH_PATH = '/voice-pet/v1/health'
 export const MODELS_PATH = '/voice-pet/v1/models'
 export const TURN_PATH = '/voice-pet/v1/turn'
+export const AGENT_PATH = '/voice-pet/v1/agent'
+export const MAX_PERSONA_CHARS = 1800
+export const MAX_AGENT_TURNS = 6
 export const CREDENTIAL_PATH = '/voice-pet/v1/credential'
 export const SAMPLE_RATE = 16_000
 export const MAX_SECONDS = 15
@@ -58,11 +61,22 @@ export interface ModelCatalog {
   models: ModelOption[]
   speechReady: boolean
   speech: SpeechAvailability
+  agent: AgentState
 }
 
-export interface VoiceReply {
+export interface AgentTurn {
   transcript: string
   reply: string
+  usedClock?: boolean
+}
+
+export interface AgentState {
+  persona: string
+  turns: AgentTurn[]
+}
+
+export interface VoiceReply extends AgentTurn {
+  turns?: AgentTurn[]
   audio?: string
   error?: string
 }

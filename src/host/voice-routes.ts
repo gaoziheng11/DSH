@@ -1,31 +1,18 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import {
-  CREDENTIAL_PATH, MAX_PCM_BYTES, MODELS_PATH, SAMPLE_RATE, TURN_PATH,
+  AGENT_PATH, CREDENTIAL_PATH, MAX_PCM_BYTES, MAX_PERSONA_CHARS, MODELS_PATH, SAMPLE_RATE, TURN_PATH,
   defaultSpeech, isCloudVoice, isLocalVoice, isSpeechEngine,
   type ModelCatalog, type ModelOption, type SpeechPreferences, type VoiceReply,
 } from '../shared/contract'
 import { SpeechProcess } from './speech-process'
+import { createAgent, type LlmService } from './agent'
 import {
   PLUGIN_KEY, DeepSeekSpeechError, credentialStatus, resolveSpeechKey,
   synthesizeDeepSeek, transcribeDeepSeek, type CredentialStore,
 } from './deepseek-speech'
 
-export interface LlmService {
-  listProviders(): Array<{ id?: string; provider?: string; name?: string; label?: string }>
-  listModels(provider: string): Promise<Array<{ id?: string; name?: string }>>
-  stream(options: {
-    provider: string
-    model: string
-    system: string
-    messages: Array<{ role: 'user'; content: Array<{ type: 'text'; text: string }> }>
-    maxTokens: number
-    signal: AbortSignal
-  }): AsyncIterable<{ type: string; text?: string; reason?: { kind?: string } }>
-}
-
 export type RouteHandler = (request: IncomingMessage, response: ServerResponse) => void | Promise<void>
 
-const system = '你是中文语音桌宠。用自然口语简短回答用户，通常一到三句，尽量控制在八十字内。请只输出适合朗读的正文。'
 const failure = {
   asr: '本机语音识别失败。请检查语音模型是否就绪，再试一次。',
   llm: 'DSH 模型暂未返回可用文本。请检查所选模型和 DSH 登录状态，再试一次。',
@@ -34,8 +21,10 @@ const failure = {
 
 export function createVoiceRoutes(llm: LlmService, credentials: () => CredentialStore | undefined) {
   const speech = new SpeechProcess()
+  const agent = createAgent(llm)
   const lifecycle = new AbortController()
   let busy = false
+  let settingAgent = false
 
   const catalog: RouteHandler = async (request, response) => {
     if (!acceptLocal(request, response, 'GET')) return
@@ -58,6 +47,7 @@ export function createVoiceRoutes(llm: LlmService, credentials: () => Credential
         }),
         speechReady: localAsr && localTts,
         speech: { localAsr, localTts, ...await credentialStatus(credentials()) },
+        agent: await agent.state(),
       }
       sendJson(response, 200, body)
     } catch {
@@ -73,7 +63,7 @@ export function createVoiceRoutes(llm: LlmService, credentials: () => Credential
       return
     }
 
-    if (busy) {
+    if (busy || settingAgent) {
       sendJson(response, 409, { error: '已有一轮语音对话正在处理。' })
       return
     }
@@ -104,6 +94,14 @@ export function createVoiceRoutes(llm: LlmService, credentials: () => Credential
     const result: VoiceReply = { transcript: '', reply: '' }
     const onClose = () => { if (!response.writableEnded) client.abort() }
     response.once('close', onClose)
+    const respond = () => {
+      if (response.destroyed || client.signal.aborted || lifecycle.signal.aborted) return
+      if (result.reply) {
+        const { transcript, reply, usedClock } = result
+        result.turns = agent.remember({ transcript, reply, usedClock })
+      }
+      sendJson(response, 200, result)
+    }
 
     try {
       const pcm = await readPcm(request)
@@ -130,22 +128,59 @@ export function createVoiceRoutes(llm: LlmService, credentials: () => Credential
       }
 
       stage = 'llm'
-      result.reply = await generateReply(llm, provider, model, result.transcript, signal)
+      const answer = await agent.reply(provider, model, result.transcript, signal)
+      result.reply = answer.reply
+      result.usedClock = answer.usedClock
       stage = 'tts'
       const spoken = result.reply.replace(/[*_`#]/g, '').slice(0, 320)
       result.audio = settings.tts === 'deepseek' && key
         ? await synthesizeDeepSeek(result.reply.slice(0, 320), settings.cloudVoice, key, signal)
         : await speech.run({ operation: 'tts', text: spoken, voice: settings.localVoice }, signal)
       signal.throwIfAborted()
-      sendJson(response, 200, result)
+      respond()
     } catch (error) {
       if (client.signal.aborted || lifecycle.signal.aborted) return
       result.error = timeout.aborted ? '处理超时。请再试一次。'
         : error instanceof DeepSeekSpeechError ? error.message : failure[stage]
-      sendJson(response, 200, result)
+      respond()
     } finally {
       response.off('close', onClose)
       busy = false
+    }
+  }
+
+  const updateAgent: RouteHandler = async (request, response) => {
+    if (!acceptLocal(request, response, 'POST')) return
+    if (request.headers['x-voice-pet-request'] !== 'agent'
+      || request.headers['content-type'] !== 'application/json') {
+      sendJson(response, 415, { error: 'Agent 设置请求格式无效。' })
+      return
+    }
+    if (busy || settingAgent) {
+      sendJson(response, 409, { error: '请在本轮处理结束后再修改人格或开启新对话。' })
+      return
+    }
+
+    settingAgent = true
+    try {
+      const body = await readJson(request, MAX_PERSONA_CHARS * 6 + 200)
+      if (!body || typeof body !== 'object' || !('action' in body)) {
+        sendJson(response, 400, { error: 'Agent 设置格式无效。' })
+        return
+      }
+      if (body.action === 'reset') agent.reset()
+      else if (body.action === 'save' && 'persona' in body && typeof body.persona === 'string'
+        && body.persona.length <= MAX_PERSONA_CHARS) {
+        await agent.save(body.persona.trim())
+      } else {
+        sendJson(response, 400, { error: '人格提示词过长或操作无效。' })
+        return
+      }
+      sendJson(response, 200, await agent.state())
+    } catch {
+      sendJson(response, 503, { error: '无法保存 Agent 设置，请重试。' })
+    } finally {
+      settingAgent = false
     }
   }
 
@@ -163,13 +198,7 @@ export function createVoiceRoutes(llm: LlmService, credentials: () => Credential
     }
 
     try {
-      const body = await readBody(request, 4096)
-      let payload: unknown
-      try {
-        payload = body ? JSON.parse(body.toString('utf8')) : undefined
-      } catch {
-        payload = undefined
-      }
+      const payload = await readJson(request, 4096)
       if (!payload || typeof payload !== 'object') {
         sendJson(response, 400, { error: '密钥配置格式无效。' })
         return
@@ -195,6 +224,7 @@ export function createVoiceRoutes(llm: LlmService, credentials: () => Credential
       { path: MODELS_PATH, handler: catalog },
       { path: TURN_PATH, handler: turn },
       { path: CREDENTIAL_PATH, handler: credential },
+      { path: AGENT_PATH, handler: updateAgent },
     ],
     dispose() {
       lifecycle.abort()
@@ -210,24 +240,6 @@ function getProviders(llm: LlmService): ModelOption[] {
   })
 }
 
-async function generateReply(
-  llm: LlmService, provider: string, model: string, transcript: string, signal: AbortSignal,
-): Promise<string> {
-  let reply = ''
-  for await (const chunk of llm.stream({
-    provider, model, system, messages: [{ role: 'user', content: [{ type: 'text', text: transcript }] }],
-    maxTokens: 1400, signal,
-  })) {
-    signal.throwIfAborted()
-    if (chunk.type === 'finish' && chunk.reason?.kind === 'error') throw new Error('Model call failed')
-    if (chunk.type === 'text-delta' && chunk.text) reply += chunk.text
-    if (reply.length > 6000) break
-  }
-  signal.throwIfAborted()
-  if (!reply.trim()) throw new Error('Empty model answer')
-  return reply.trim()
-}
-
 function parseSpeech(params: URLSearchParams): SpeechPreferences | undefined {
   const asr = params.get('asr') ?? defaultSpeech.asr
   const tts = params.get('tts') ?? defaultSpeech.tts
@@ -237,6 +249,16 @@ function parseSpeech(params: URLSearchParams): SpeechPreferences | undefined {
     return undefined
   }
   return { asr, tts, localVoice, cloudVoice }
+}
+
+async function readJson(request: IncomingMessage, limit: number): Promise<unknown> {
+  const body = await readBody(request, limit)
+  if (!body) return undefined
+  try {
+    return JSON.parse(body.toString('utf8'))
+  } catch {
+    return undefined
+  }
 }
 
 async function readPcm(request: IncomingMessage): Promise<Buffer | null> {
