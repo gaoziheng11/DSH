@@ -37,14 +37,19 @@ dsh_plg/
     │   ├── index.ts
     │   ├── VoicePetPanel.tsx
     │   ├── VoiceConversation.tsx
+    │   ├── SpeechSettings.tsx
     │   ├── audio-check.ts
+    │   ├── panel-api.ts
+    │   ├── styles.ts
     │   └── voice-audio.ts
     ├── host/
     │   ├── index.ts
+    │   ├── deepseek-speech.ts
     │   ├── model-files.json
     │   ├── speech-process.ts
     │   ├── speech-worker.ts
-    │   └── voice-routes.ts
+    │   ├── voice-routes.ts
+    │   └── wave.ts
     └── shared/
         └── contract.ts
 ~~~
@@ -68,9 +73,14 @@ dsh_plg/
 | [src/client/index.ts](src/client/index.ts) | DSH 客户端入口，注册侧栏控制和主面板 | 增加面板入口或更改侧栏行为时 |
 | [src/client/VoicePetPanel.tsx](src/client/VoicePetPanel.tsx) | React 面板，渲染按钮、状态和错误，发出 Host 检查请求 | 改用户能看到和点击的内容时 |
 | [src/client/VoiceConversation.tsx](src/client/VoiceConversation.tsx) | 管理模型选择、录音按钮、单轮会话、字幕与播报状态 | 改语音对话流程和交互时 |
+| [src/client/SpeechSettings.tsx](src/client/SpeechSettings.tsx) | 本机或云端引擎选择、音色和密钥表单 | 改语音设置项或密钥操作时 |
+| [src/client/panel-api.ts](src/client/panel-api.ts) | 发起面板 JSON 请求并整理人可读的错误 | 改面板的请求错误提示时 |
+| [src/client/styles.ts](src/client/styles.ts) | 面板的色彩、录音控件、气泡和窄窗口布局 | 调整面板视觉与布局时 |
 | [src/client/audio-check.ts](src/client/audio-check.ts) | 请求和释放麦克风，使用 Web Audio 播放本机测试音 | 处理权限、音频设备、采集或输出时 |
 | [src/client/voice-audio.ts](src/client/voice-audio.ts) | 录制音频、生成 PCM 和播放 WAV | 改录音格式、重采样或播放实现时 |
 | [src/host/index.ts](src/host/index.ts) | DSH Host 入口，装配和清理本地 HTTP 路由 | 接会话、模型或其他 Host 功能时 |
+| [src/host/deepseek-speech.ts](src/host/deepseek-speech.ts) | DeepSeek ASR/TTS HTTP 接入和 DSH 凭据引用 | 改云端语音接口、超时或错误信息时 |
+| [src/host/wave.ts](src/host/wave.ts) | 将 PCM 封装成 WAV，供上传或播报 | 改容器格式时 |
 | [src/host/model-files.json](src/host/model-files.json) | 记录 ASR/TTS 的版本目录、校验值和所需文件 | 更换语音模型时 |
 | [src/host/speech-process.ts](src/host/speech-process.ts) | 启动、复用和取消语音子进程 | 改推理隔离、超时或取消行为时 |
 | [src/host/speech-worker.ts](src/host/speech-worker.ts) | 用 sherpa-onnx 运行本机识别和合成 | 改 ASR/TTS 引擎、参数或音色时 |
@@ -87,4 +97,4 @@ dsh_plg/
 | `dist/host.js` | `npm run build` 生成的 Host 插件入口，DSH 的 Node 环境加载它 |
 | `dist/client.js` | `npm run build` 生成的客户端入口，DSH 的客户端模块加载器加载它 |
 | `dist/speech-worker.js` | `npm run build` 生成的本机语音推理子进程入口 |
-| `dsh-voice-pet-0.2.2.tgz` | `npm pack` 生成的安装归档，改版本后文件名也会变化 |
+| `dsh-voice-pet-0.3.0.tgz` | `npm pack` 生成的安装归档，改版本后文件名也会变化 |

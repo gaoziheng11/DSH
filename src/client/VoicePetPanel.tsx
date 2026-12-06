@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react'
 import { HEALTH_PATH, PANEL_ID, type HostHealth } from '../shared/contract'
 import { checkMicrophone, playTestTone } from './audio-check'
 import { VoiceConversation } from './VoiceConversation'
+import { styles } from './styles'
 
 type Probe = (signal: AbortSignal) => Promise<string>
 type ProbeId = 'host' | 'microphone' | 'speaker'
@@ -43,20 +44,24 @@ export function VoicePetPanel() {
   }
 
   return (
-    <section aria-label="语音桌宠" style={{ padding: '24px', overflow: 'auto' }}>
-      <h1>语音桌宠</h1>
-      <VoiceConversation disabled={running !== null} onActiveChange={setVoiceActive} />
-      <h2 style={{ marginTop: "24px" }}>设备检查</h2>
-      <ul style={{ display: 'grid', gap: '12px', padding: 0, listStyle: 'none' }}>
-        {checks.map(({ id, label, run }) => (
-          <li key={id} style={{ display: 'flex', gap: '12px', alignItems: 'center' }}>
-            <button type="button" disabled={voiceActive || running !== null} onClick={() => void runCheck(id, run)}>
-              {label}
-            </button>
-            <span role="status">{running === id ? '检查中…' : (results[id] ?? '待检查')}</span>
-          </li>
-        ))}
-      </ul>
+    <section className="dvp" aria-label="语音桌宠">
+      <style>{styles}</style>
+      <div className="dvp-shell">
+        <VoiceConversation disabled={running !== null} onActiveChange={setVoiceActive} />
+        <details className="dvp-card dvp-diagnostics">
+          <summary>设备检查</summary>
+          <ul>
+            {checks.map(({ id, label, run }) => (
+              <li key={id}>
+                <button type="button" disabled={voiceActive || running !== null} onClick={() => void runCheck(id, run)}>
+                  {label}
+                </button>
+                <span className="dvp-muted" role="status">{running === id ? '检查中…' : (results[id] ?? '待检查')}</span>
+              </li>
+            ))}
+          </ul>
+        </details>
+      </div>
     </section>
   )
 }

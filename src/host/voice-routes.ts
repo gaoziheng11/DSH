@@ -1,9 +1,14 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import {
-  MAX_PCM_BYTES, MODELS_PATH, SAMPLE_RATE, TURN_PATH,
-  type ModelCatalog, type ModelOption, type VoiceReply,
+  CREDENTIAL_PATH, MAX_PCM_BYTES, MODELS_PATH, SAMPLE_RATE, TURN_PATH,
+  defaultSpeech, isCloudVoice, isLocalVoice, isSpeechEngine,
+  type ModelCatalog, type ModelOption, type SpeechPreferences, type VoiceReply,
 } from '../shared/contract'
 import { SpeechProcess } from './speech-process'
+import {
+  PLUGIN_KEY, DeepSeekSpeechError, credentialStatus, resolveSpeechKey,
+  synthesizeDeepSeek, transcribeDeepSeek, type CredentialStore,
+} from './deepseek-speech'
 
 export interface LlmService {
   listProviders(): Array<{ id?: string; provider?: string; name?: string; label?: string }>
@@ -27,7 +32,7 @@ const failure = {
   tts: '回复已生成，本机语音合成失败。可以查看文字回复。',
 }
 
-export function createVoiceRoutes(llm: LlmService) {
+export function createVoiceRoutes(llm: LlmService, credentials: () => CredentialStore | undefined) {
   const speech = new SpeechProcess()
   const lifecycle = new AbortController()
   let busy = false
@@ -42,6 +47,8 @@ export function createVoiceRoutes(llm: LlmService) {
         ?? providers.find((entry) => entry.id === 'deepseek')
         ?? providers[0]
       const models = provider ? await llm.listModels(provider.id) : []
+      const localAsr = speech.available('asr')
+      const localTts = speech.available('tts')
       const body: ModelCatalog = {
         provider: provider?.id ?? '',
         providers,
@@ -49,7 +56,8 @@ export function createVoiceRoutes(llm: LlmService) {
           const id = model.id || model.name
           return id ? [{ id, name: model.name || id }] : []
         }),
-        speechReady: speech.ready,
+        speechReady: localAsr && localTts,
+        speech: { localAsr, localTts, ...await credentialStatus(credentials()) },
       }
       sendJson(response, 200, body)
     } catch {
@@ -77,8 +85,14 @@ export function createVoiceRoutes(llm: LlmService) {
       sendJson(response, 400, { error: '请选择 DSH 已配置的模型。' })
       return
     }
-    if (!speech.ready) {
-      sendJson(response, 503, { error: '本机语音模型尚未安装。请在工程目录执行 npm run setup:models。' })
+    const settings = parseSpeech(params)
+    if (!settings) {
+      sendJson(response, 400, { error: '语音引擎或音色配置无效。' })
+      return
+    }
+    if ((settings.asr === 'local' && !speech.available('asr'))
+      || (settings.tts === 'local' && !speech.available('tts'))) {
+      sendJson(response, 503, { error: '所选本机语音模型尚未安装。请执行 npm run setup:models。' })
       return
     }
 
@@ -99,7 +113,17 @@ export function createVoiceRoutes(llm: LlmService) {
         return
       }
 
-      result.transcript = await speech.run({ operation: 'asr', audio: pcm.toString('base64') }, signal)
+      const useCloud = settings.asr === 'deepseek' || settings.tts === 'deepseek'
+      const key = useCloud ? await resolveSpeechKey(credentials()) : undefined
+      signal.throwIfAborted()
+      if (useCloud && !key) {
+        sendJson(response, 422, { error: '请在语音设置中配置 DeepSeek API Key。' })
+        return
+      }
+
+      result.transcript = settings.asr === 'deepseek' && key
+        ? await transcribeDeepSeek(pcm, key, signal)
+        : await speech.run({ operation: 'asr', audio: pcm.toString('base64') }, signal)
       if (!result.transcript) {
         sendJson(response, 422, { error: '没听清楚，请靠近麦克风再说一次。' })
         return
@@ -109,12 +133,15 @@ export function createVoiceRoutes(llm: LlmService) {
       result.reply = await generateReply(llm, provider, model, result.transcript, signal)
       stage = 'tts'
       const spoken = result.reply.replace(/[*_`#]/g, '').slice(0, 320)
-      result.audio = await speech.run({ operation: 'tts', text: spoken }, signal)
+      result.audio = settings.tts === 'deepseek' && key
+        ? await synthesizeDeepSeek(result.reply.slice(0, 320), settings.cloudVoice, key, signal)
+        : await speech.run({ operation: 'tts', text: spoken, voice: settings.localVoice }, signal)
       signal.throwIfAborted()
       sendJson(response, 200, result)
-    } catch {
+    } catch (error) {
       if (client.signal.aborted || lifecycle.signal.aborted) return
-      result.error = timeout.aborted ? '处理超时。请再试一次。' : failure[stage]
+      result.error = timeout.aborted ? '处理超时。请再试一次。'
+        : error instanceof DeepSeekSpeechError ? error.message : failure[stage]
       sendJson(response, 200, result)
     } finally {
       response.off('close', onClose)
@@ -122,8 +149,53 @@ export function createVoiceRoutes(llm: LlmService) {
     }
   }
 
+  const credential: RouteHandler = async (request, response) => {
+    if (!acceptLocal(request, response, 'POST')) return
+    if (request.headers['x-voice-pet-request'] !== 'credential'
+      || request.headers['content-type'] !== 'application/json') {
+      sendJson(response, 415, { error: '密钥配置请求格式无效。' })
+      return
+    }
+    const store = credentials()
+    if (!store) {
+      sendJson(response, 503, { error: '当前 DSH 配置未提供凭据存储。' })
+      return
+    }
+
+    try {
+      const body = await readBody(request, 4096)
+      let payload: unknown
+      try {
+        payload = body ? JSON.parse(body.toString('utf8')) : undefined
+      } catch {
+        payload = undefined
+      }
+      if (!payload || typeof payload !== 'object') {
+        sendJson(response, 400, { error: '密钥配置格式无效。' })
+        return
+      }
+      if ('action' in payload && payload.action === 'remove') {
+        await store.unset(PLUGIN_KEY)
+      } else {
+        const apiKey = 'apiKey' in payload && typeof payload.apiKey === 'string' ? payload.apiKey.trim() : ''
+        if (!/^[!-~]{8,512}$/.test(apiKey)) {
+          sendJson(response, 400, { error: '请输入有效的 DeepSeek API Key。' })
+          return
+        }
+        await store.set(PLUGIN_KEY, apiKey)
+      }
+      sendJson(response, 200, await credentialStatus(store))
+    } catch {
+      sendJson(response, 503, { error: '无法更新 DSH 凭据。请稍后重试。' })
+    }
+  }
+
   return {
-    routes: [{ path: MODELS_PATH, handler: catalog }, { path: TURN_PATH, handler: turn }],
+    routes: [
+      { path: MODELS_PATH, handler: catalog },
+      { path: TURN_PATH, handler: turn },
+      { path: CREDENTIAL_PATH, handler: credential },
+    ],
     dispose() {
       lifecycle.abort()
       speech.stop()
@@ -156,8 +228,24 @@ async function generateReply(
   return reply.trim()
 }
 
+function parseSpeech(params: URLSearchParams): SpeechPreferences | undefined {
+  const asr = params.get('asr') ?? defaultSpeech.asr
+  const tts = params.get('tts') ?? defaultSpeech.tts
+  const localVoice = Number(params.get('localVoice') ?? defaultSpeech.localVoice)
+  const cloudVoice = params.get('cloudVoice') ?? defaultSpeech.cloudVoice
+  if (!isSpeechEngine(asr) || !isSpeechEngine(tts) || !isLocalVoice(localVoice) || !isCloudVoice(cloudVoice)) {
+    return undefined
+  }
+  return { asr, tts, localVoice, cloudVoice }
+}
+
 async function readPcm(request: IncomingMessage): Promise<Buffer | null> {
-  if (Number(request.headers['content-length']) > MAX_PCM_BYTES) {
+  const body = await readBody(request, MAX_PCM_BYTES)
+  return body && body.length >= SAMPLE_RATE / 2 && body.length % 2 === 0 ? body : null
+}
+
+async function readBody(request: IncomingMessage, limit: number): Promise<Buffer | null> {
+  if (Number(request.headers['content-length']) > limit) {
     request.resume()
     return null
   }
@@ -166,13 +254,13 @@ async function readPcm(request: IncomingMessage): Promise<Buffer | null> {
   for await (const chunk of request.iterator({ destroyOnReturn: false })) {
     const buffer = Buffer.from(chunk)
     length += buffer.length
-    if (length > MAX_PCM_BYTES) {
+    if (length > limit) {
       request.resume()
       return null
     }
     buffers.push(buffer)
   }
-  return length >= SAMPLE_RATE / 2 && length % 2 === 0 ? Buffer.concat(buffers, length) : null
+  return Buffer.concat(buffers, length)
 }
 
 function query(request: IncomingMessage): URLSearchParams {

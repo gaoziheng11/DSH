@@ -5,7 +5,7 @@ import { isAbsolute, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import files from './model-files.json'
 
-export type SpeechRequest = { operation: 'asr'; audio: string } | { operation: 'tts'; text: string }
+export type SpeechRequest = { operation: 'asr'; audio: string } | { operation: 'tts'; text: string; voice: number }
 export type SpeechResult = { value: string } | { error: string }
 
 const workerPath = fileURLToPath(new URL('./speech-worker.js', import.meta.url))
@@ -16,10 +16,9 @@ export class SpeechProcess {
   readonly root = process.env.DSH_VOICE_PET_MODELS
     || join(process.env.DSH_HOME || join(homedir(), '.dsh'), 'dsh-voice-pet', 'models')
 
-  get ready(): boolean {
-    return Object.values(files).every((asset) =>
-      asset.required.every((file) => existsSync(join(this.root, asset.folder, file))),
-    )
+  available(stage: keyof typeof files): boolean {
+    const asset = files[stage]
+    return asset.required.every((file) => existsSync(join(this.root, asset.folder, file)))
   }
 
   async run(request: SpeechRequest, signal: AbortSignal): Promise<string> {

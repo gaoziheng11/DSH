@@ -3,6 +3,7 @@ import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { SAMPLE_RATE } from '../shared/contract'
 import files from './model-files.json'
+import { encodeWav } from './wave'
 import type { SpeechRequest, SpeechResult } from './speech-process'
 
 interface Wave {
@@ -40,7 +41,7 @@ process.on('disconnect', () => process.exit(0))
 process.on('message', (request: SpeechRequest) => {
   let result: SpeechResult
   try {
-    result = { value: request.operation === 'asr' ? transcribe(request.audio) : speak(request.text) }
+    result = { value: request.operation === 'asr' ? transcribe(request.audio) : speak(request.text, request.voice) }
   } catch (error) {
     result = { error: error instanceof Error ? error.message : '语音推理失败。' }
   }
@@ -72,7 +73,7 @@ function transcribe(audio: string): string {
   return recognizer.getResult(stream).text.trim()
 }
 
-function speak(text: string): string {
+function speak(text: string, voice: number): string {
   const dictionaries = ['lexicon-us-en.txt', 'lexicon-zh.txt'].map((name) => join(tts, name))
   const ruleFsts = ['date-zh.fst', 'phone-zh.fst', 'number-zh.fst']
     .map((name) => join(tts, name)).filter(existsSync).join(',')
@@ -93,32 +94,15 @@ function speak(text: string): string {
 
   const audio = synthesizer.generate({
     text,
-    generationConfig: new sherpa.GenerationConfig({ sid: 48, speed: 1, silenceScale: 0.35 }),
+    generationConfig: new sherpa.GenerationConfig({ sid: voice, speed: 1, silenceScale: 0.35 }),
   })
   if (!audio.samples.length || audio.samples.length > audio.sampleRate * 90) {
     throw new Error('语音合成输出为空或过长。')
   }
-  return toWav(audio).toString('base64')
-}
-
-function toWav({ samples, sampleRate }: Wave): Buffer {
-  const dataLength = samples.length * 2
-  const wav = Buffer.alloc(44 + dataLength)
-  wav.write('RIFF', 0)
-  wav.writeUInt32LE(wav.length - 8, 4)
-  wav.write('WAVEfmt ', 8)
-  wav.writeUInt32LE(16, 16)
-  wav.writeUInt16LE(1, 20)
-  wav.writeUInt16LE(1, 22)
-  wav.writeUInt32LE(sampleRate, 24)
-  wav.writeUInt32LE(sampleRate * 2, 28)
-  wav.writeUInt16LE(2, 32)
-  wav.writeUInt16LE(16, 34)
-  wav.write('data', 36)
-  wav.writeUInt32LE(dataLength, 40)
-  for (let i = 0; i < samples.length; i++) {
-    const sample = Math.round(Math.max(-1, Math.min(1, samples[i])) * 32767)
-    wav.writeInt16LE(sample, 44 + i * 2)
+  const pcm = Buffer.alloc(audio.samples.length * 2)
+  for (let i = 0; i < audio.samples.length; i++) {
+    const sample = Math.round(Math.max(-1, Math.min(1, audio.samples[i])) * 32767)
+    pcm.writeInt16LE(sample, i * 2)
   }
-  return wav
+  return encodeWav(pcm, audio.sampleRate).toString('base64')
 }

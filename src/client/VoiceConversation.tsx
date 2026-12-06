@@ -1,7 +1,10 @@
 import React, { useEffect, useRef, useState } from 'react'
 import {
-  MAX_SECONDS, MODELS_PATH, TURN_PATH, type ModelCatalog, type VoiceReply,
+  MAX_SECONDS, MODELS_PATH, PANEL_ID, TURN_PATH, defaultSpeech, isCloudVoice, isLocalVoice,
+  isSpeechEngine, type ModelCatalog, type SpeechPreferences, type VoiceReply,
 } from '../shared/contract'
+import { describeError, getJson } from './panel-api'
+import { SpeechSettings } from './SpeechSettings'
 import { startVoiceAudio, type VoiceAudio } from './voice-audio'
 
 type Phase = 'idle' | 'opening' | 'recording' | 'processing' | 'speaking'
@@ -14,10 +17,10 @@ interface Round {
 }
 
 const labels: Record<Phase, string> = {
-  idle: '',
+  idle: '准备就绪',
   opening: '正在打开麦克风…',
-  recording: '正在录音，最多 15 秒。',
-  processing: '正在识别语音、生成回复并合成声音…',
+  recording: '正在录音',
+  processing: '正在识别并生成回复…',
   speaking: '正在播放回答…',
 }
 
@@ -26,9 +29,13 @@ interface ConversationProps {
   onActiveChange(active: boolean): void
 }
 
+const preferencesKey = PANEL_ID + ':speech-preferences'
+
 export function VoiceConversation({ disabled, onActiveChange }: ConversationProps) {
   const active = useRef<Round | null>(null)
   const [phase, setPhase] = useState<Phase>('idle')
+  const [elapsed, setElapsed] = useState(0)
+  const [speech, setSpeech] = useState(loadSpeechPreferences)
   const [catalog, setCatalog] = useState<ModelCatalog>()
   const [requested, setRequested] = useState('')
   const [model, setModel] = useState('')
@@ -45,6 +52,13 @@ export function VoiceConversation({ disabled, onActiveChange }: ConversationProp
   }, [])
 
   useEffect(() => {
+    if (phase !== 'recording') return
+    const started = Date.now()
+    const timer = setInterval(() => setElapsed(Math.min(MAX_SECONDS, Math.floor((Date.now() - started) / 1000))), 200)
+    return () => clearInterval(timer)
+  }, [phase])
+
+  useEffect(() => {
     const controller = new AbortController()
     setLoading(true)
     setCatalogError('')
@@ -58,12 +72,27 @@ export function VoiceConversation({ disabled, onActiveChange }: ConversationProp
         ? previous
         : (data.models.find(({ id, name }) => /flash/i.test(id + name))?.id ?? data.models[0]?.id ?? ''))
     }).catch((cause: unknown) => {
-      if (!controller.signal.aborted) setCatalogError(message(cause))
+      if (!controller.signal.aborted) setCatalogError(describeError(cause))
     }).finally(() => {
       if (!controller.signal.aborted) setLoading(false)
     })
     return () => controller.abort()
   }, [requested, attempt])
+
+  const localMissing = catalog && ((speech.asr === 'local' && !catalog.speech.localAsr)
+    || (speech.tts === 'local' && !catalog.speech.localTts))
+  const cloudMissing = catalog && (speech.asr === 'deepseek' || speech.tts === 'deepseek')
+    && catalog.speech.credentialSource === 'none'
+  const ready = !!catalog?.provider && !!model && !loading && !catalogError && !localMissing && !cloudMissing
+
+  function changeSpeech(value: SpeechPreferences) {
+    setSpeech(value)
+    try {
+      localStorage.setItem(preferencesKey, JSON.stringify(value))
+    } catch {
+      // 当前面板仍然可以使用本次选择。
+    }
+  }
 
   function complete(round: Round) {
     if (active.current !== round) return
@@ -74,12 +103,13 @@ export function VoiceConversation({ disabled, onActiveChange }: ConversationProp
   }
 
   async function start() {
-    if (disabled || active.current || !catalog?.speechReady || !catalog.provider || !model) return
+    if (disabled || active.current || !ready) return
     const round: Round = { controller: new AbortController(), submitted: false }
     active.current = round
     onActiveChange(true)
     setError('')
     setResult(undefined)
+    setElapsed(0)
     setPhase('opening')
     try {
       round.audio = await startVoiceAudio(round.controller.signal)
@@ -91,7 +121,7 @@ export function VoiceConversation({ disabled, onActiveChange }: ConversationProp
       round.deadline = setTimeout(() => void finish(), MAX_SECONDS * 1000)
     } catch (cause) {
       if (active.current !== round) return
-      setError(message(cause))
+      setError(describeError(cause))
       complete(round)
     }
   }
@@ -104,7 +134,10 @@ export function VoiceConversation({ disabled, onActiveChange }: ConversationProp
     setPhase('processing')
     try {
       const pcm = await round.audio.finish()
-      const params = new URLSearchParams({ provider: catalog.provider, model })
+      const params = new URLSearchParams({
+        provider: catalog.provider, model, asr: speech.asr, tts: speech.tts,
+        localVoice: String(speech.localVoice), cloudVoice: speech.cloudVoice,
+      })
       const answer = await getJson<VoiceReply>(TURN_PATH + '?' + params, {
         method: 'POST',
         headers: { 'Content-Type': 'application/octet-stream', 'X-Voice-Pet-Request': 'turn' },
@@ -118,68 +151,101 @@ export function VoiceConversation({ disabled, onActiveChange }: ConversationProp
         await round.audio.play(answer.audio)
       }
     } catch (cause) {
-      if (active.current === round) setError(message(cause))
+      if (active.current === round) setError(describeError(cause))
     } finally {
       complete(round)
     }
   }
 
+  const status = phase !== 'idle' ? labels[phase] : loading ? '正在读取模型…' : ready ? labels.idle : '请检查语音设置'
+  const controlsDisabled = loading || phase !== 'idle'
+
   return (
-    <section aria-label="语音对话" style={{ display: 'grid', gap: '12px', maxWidth: '720px' }}>
-      <p style={{ margin: 0 }}>点「开始录音」后说话，再点「结束并发送」。录音在本机识别，仅将转写发送给所选 DSH 模型。</p>
-      <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '12px' }}>
-        <label>
-          服务商{' '}
-          <select value={catalog?.provider ?? ''} disabled={loading || phase !== 'idle'}
-            onChange={(event) => setRequested(event.target.value)}>
-            {(catalog?.providers ?? []).map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
-          </select>
-        </label>
-        <label>
-          模型{' '}
-          <select value={model} disabled={loading || phase !== 'idle'}
-            onChange={(event) => setModel(event.target.value)}>
-            {(catalog?.models ?? []).map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
-          </select>
-        </label>
-        <button type="button" disabled={loading || phase !== 'idle'} onClick={() => setAttempt(attempt + 1)}>
-          刷新
-        </button>
+    <>
+      <header className="dvp-hero">
+        <div><h1>语音桌宠</h1><p>开始录音，说完后发送，就能听到桌宠的回答。</p></div>
+        <div className="dvp-route" aria-label="当前语音链路">
+          <span className="dvp-tag">{speech.asr === 'local' ? '本机识别' : 'DeepSeek 云端识别'}</span>
+          <span className="dvp-tag">{speech.tts === 'local' ? '本机播报' : 'DeepSeek 云端播报'}</span>
+        </div>
+      </header>
+
+      <div className="dvp-layout">
+        <section className="dvp-card" aria-label="语音对话">
+          <div className="dvp-studio" data-phase={phase}>
+            <span className="dvp-mic" aria-hidden="true">
+              <svg viewBox="0 0 32 32">
+                <rect x="11.5" y="4" width="9" height="16" rx="4.5" />
+                <path d="M7 15v1a9 9 0 0 0 18 0v-1M16 25v4m-5 0h10" strokeLinecap="round" />
+              </svg>
+            </span>
+            <span className="dvp-status" role="status">{status}</span>
+            {phase === 'recording' && <span className="dvp-muted" aria-live="off">录音 {elapsed} / {MAX_SECONDS} 秒</span>}
+            <div className="dvp-actions">
+              {phase === 'idle' && <button className="dvp-primary" type="button" disabled={disabled || !ready}
+                onClick={() => void start()}>开始录音</button>}
+              {phase === 'recording' && <button className="dvp-primary" type="button"
+                onClick={() => void finish()}>结束并发送</button>}
+              {phase !== 'idle' && <button type="button" onClick={() => {
+                if (active.current) complete(active.current)
+              }}>{phase === 'speaking' ? '停止播报' : '取消'}</button>}
+            </div>
+          </div>
+          <div className="dvp-utterances" aria-live="polite">
+            {(error || result?.error) && <p role="alert" className="dvp-error">{error || result?.error}</p>}
+            {result?.transcript && <div className="dvp-message"><strong>你说</strong><p>{result.transcript}</p></div>}
+            {result?.reply && <div className="dvp-message" data-side="pet"><strong>桌宠</strong><p>{result.reply}</p></div>}
+            {!result && !error && <p className="dvp-muted">识别文字和桌宠回复会显示在这里。</p>}
+          </div>
+        </section>
+
+        <aside className="dvp-card dvp-settings" aria-label="语音设置">
+          <div className="dvp-settings-title">
+            <h2>语音设置</h2>
+            <button type="button" disabled={controlsDisabled} onClick={() => setAttempt(attempt + 1)}>刷新模型</button>
+          </div>
+          <SpeechSettings value={speech} availability={catalog?.speech} disabled={controlsDisabled}
+            onChange={changeSpeech} onCredential={(value) => {
+              setCatalog((previous) => previous && ({ ...previous, speech: { ...previous.speech, ...value } }))
+            }} />
+          <div className="dvp-field-grid">
+            <label>模型服务商
+              <select value={catalog?.provider ?? ''} disabled={controlsDisabled}
+                onChange={(event) => { setLoading(true); setRequested(event.target.value) }}>
+                {(catalog?.providers ?? []).map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
+              </select>
+            </label>
+            <label>对话模型
+              <select value={model} disabled={controlsDisabled} onChange={(event) => setModel(event.target.value)}>
+                {(catalog?.models ?? []).map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
+              </select>
+            </label>
+          </div>
+          {catalogError && <p role="alert" className="dvp-error">{catalogError}</p>}
+          {!loading && !catalogError && !model && <p className="dvp-muted">请选择或配置一个可用的 DSH 模型。</p>}
+          {localMissing && <p className="dvp-muted">所选本机语音模型未就绪，请运行 npm run setup:models 后刷新。</p>}
+        </aside>
       </div>
-      {loading && <span role="status">正在读取 DSH 模型…</span>}
-      {catalogError && <span role="alert">{catalogError}</span>}
-      {!loading && !catalogError && !model && <span role="status">请选择或配置一个可用的 DSH 模型。</span>}
-      {catalog && !catalog.speechReady && <span role="status">请在工程目录执行 npm run setup:models，然后刷新。</span>}
-      <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '8px' }}>
-        <button type="button" disabled={disabled || loading || !!catalogError || !catalog?.speechReady || !model || phase !== 'idle'}
-          onClick={() => void start()}>开始录音</button>
-        <button type="button" disabled={phase !== 'recording'} onClick={() => void finish()}>结束并发送</button>
-        <button type="button" disabled={phase === 'idle'} onClick={() => {
-          if (active.current) complete(active.current)
-        }}>{phase === 'speaking' ? '停止播报' : '取消'}</button>
-        <span role="status">{labels[phase]}</span>
-      </div>
-      {(error || result?.error) && <span role="alert">{error || result?.error}</span>}
-      {result?.transcript && <div><strong>你说</strong><p>{result.transcript}</p></div>}
-      {result?.reply && <div><strong>桌宠</strong><p style={{ whiteSpace: 'pre-wrap' }}>{result.reply}</p></div>}
-    </section>
+    </>
   )
+}
+
+function loadSpeechPreferences(): SpeechPreferences {
+  try {
+    const saved = JSON.parse(localStorage.getItem(preferencesKey) ?? 'null') as Partial<SpeechPreferences> | null
+    return {
+      asr: isSpeechEngine(saved?.asr) ? saved.asr : defaultSpeech.asr,
+      tts: isSpeechEngine(saved?.tts) ? saved.tts : defaultSpeech.tts,
+      localVoice: isLocalVoice(saved?.localVoice) ? saved.localVoice : defaultSpeech.localVoice,
+      cloudVoice: isCloudVoice(saved?.cloudVoice) ? saved.cloudVoice : defaultSpeech.cloudVoice,
+    }
+  } catch {
+    return defaultSpeech
+  }
 }
 
 function closeRound(round: Round): void {
   clearTimeout(round.deadline)
   round.controller.abort()
   round.audio?.dispose()
-}
-
-async function getJson<T>(path: string, init: RequestInit): Promise<T> {
-  const response = await fetch(path, { ...init, cache: 'no-store' })
-  const body = await response.json()
-  if (!response.ok) throw new Error(typeof body?.error === 'string' ? body.error : 'DSH 请求失败。')
-  return body as T
-}
-
-function message(error: unknown): string {
-  if (error instanceof DOMException && error.name === 'NotAllowedError') return '请允许 DSH 使用麦克风或播放音频。'
-  return error instanceof Error ? error.message : '操作失败，请重试。'
 }
