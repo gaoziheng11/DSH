@@ -6,13 +6,13 @@
 
 | 顺序 | 文件 | 阅读时找什么 |
 | --- | --- | --- |
-| 1 | [src/client/VoicePetPanel.tsx](src/client/VoicePetPanel.tsx) | 从三个按钮出发，找到 `checks` 列表和 `runCheck`。看一次点击如何显示进行中、成功或错误 |
-| 2 | [src/client/audio-check.ts](src/client/audio-check.ts) | 看 `checkMicrophone` 和 `playTestTone`。这里最接近以后要实现的收音与播报 |
-| 3 | [src/host/index.ts](src/host/index.ts) | 看 `apply` 怎么注册路由，再看 `serveHealth` 怎么回应客户端。以后加会话接口从这个入口接入 |
-| 4 | [src/client/index.ts](src/client/index.ts) | 看 `apply` 向 DSH 注册的两个槽位。侧栏进不去、面板打不开时优先查这里 |
-| 5 | [src/shared/contract.ts](src/shared/contract.ts) | 看 Host 和客户端共用的面板 ID、路由路径和返回数据类型。理解为什么改路由只需要改一处 |
+| 1 | [src/client/VoiceConversation.tsx](src/client/VoiceConversation.tsx) | 从「开始录音」和「结束并发送」两个按钮进去，看 `start` 和 `finish` 如何更新状态、显示回复 |
+| 2 | [src/client/voice-audio.ts](src/client/voice-audio.ts) | 看麦克风如何打开、结束时怎么转换成 PCM，以及模型回复怎样送到扬声器 |
+| 3 | [src/host/voice-routes.ts](src/host/voice-routes.ts) | 看 `turn` 怎样依次执行语音识别、模型对话和语音合成 |
+| 4 | [src/host/speech-worker.ts](src/host/speech-worker.ts) | 看 `transcribe` 和 `speak`。以后修改识别模型、音色或语速，重点看这里 |
+| 5 | [src/host/index.ts](src/host/index.ts) | 看 DSH Host 如何挂载上述接口，以及插件退出时如何清理 |
 
-第一次可以只跟踪「检查 Host」按钮。从 React 的 `onClick` 进入 `runCheck` 与 `checkHost`，再看浏览器如何通过 `fetch` 找到 Host 的 `serveHealth`。返回 JSON 后，面板更新结果文本。麦克风和试听按钮则直接使用客户端的本机音频接口。
+第一次可以只跟踪「结束并发送」。先进入面板的 `finish` 函数，再看客户端音频转码、Host 的 `turn` 和最终的 `play`。设备诊断按钮仍在 [VoicePetPanel.tsx](src/client/VoicePetPanel.tsx)。
 
 ## 文件树
 
@@ -30,14 +30,21 @@ dsh_plg/
 │   └── development.md
 ├── scripts/
 │   ├── build.mjs
+│   ├── setup-models.mjs
 │   └── smoke.mjs
 └── src/
     ├── client/
     │   ├── index.ts
     │   ├── VoicePetPanel.tsx
-    │   └── audio-check.ts
+    │   ├── VoiceConversation.tsx
+    │   ├── audio-check.ts
+    │   └── voice-audio.ts
     ├── host/
-    │   └── index.ts
+    │   ├── index.ts
+    │   ├── model-files.json
+    │   ├── speech-process.ts
+    │   ├── speech-worker.ts
+    │   └── voice-routes.ts
     └── shared/
         └── contract.ts
 ~~~
@@ -56,11 +63,18 @@ dsh_plg/
 | [cordis.patch.yml](cordis.patch.yml) | DSH 装配清单，把插件 Host 插入对应 profile 的插件树 | 插件 ID 或宿主装配方式变化时 |
 | [docs/development.md](docs/development.md) | 本地开发、真实 DSH 安装联调、故障定位及下一阶段说明 | 联调方式或研发阶段变化时 |
 | [scripts/build.mjs](scripts/build.mjs) | 打包 Host 和客户端。前端包在运行时使用 DSH 提供的 React | 源码入口、产物路径或 DSH 客户端加载方式变化时 |
+| [scripts/setup-models.mjs](scripts/setup-models.mjs) | 下载、校验和解包本机模型 | 更新模型下载流程时 |
 | [scripts/smoke.mjs](scripts/smoke.mjs) | 快速检查 Host 状态路由和卸载、客户端包注册、侧栏点击与面板渲染 | 修改经过这些边界的行为时 |
 | [src/client/index.ts](src/client/index.ts) | DSH 客户端入口，注册侧栏控制和主面板 | 增加面板入口或更改侧栏行为时 |
 | [src/client/VoicePetPanel.tsx](src/client/VoicePetPanel.tsx) | React 面板，渲染按钮、状态和错误，发出 Host 检查请求 | 改用户能看到和点击的内容时 |
+| [src/client/VoiceConversation.tsx](src/client/VoiceConversation.tsx) | 管理模型选择、录音按钮、单轮会话、字幕与播报状态 | 改语音对话流程和交互时 |
 | [src/client/audio-check.ts](src/client/audio-check.ts) | 请求和释放麦克风，使用 Web Audio 播放本机测试音 | 处理权限、音频设备、采集或输出时 |
+| [src/client/voice-audio.ts](src/client/voice-audio.ts) | 录制音频、生成 PCM 和播放 WAV | 改录音格式、重采样或播放实现时 |
 | [src/host/index.ts](src/host/index.ts) | DSH Host 入口，装配和清理本地 HTTP 路由 | 接会话、模型或其他 Host 功能时 |
+| [src/host/model-files.json](src/host/model-files.json) | 记录 ASR/TTS 的版本目录、校验值和所需文件 | 更换语音模型时 |
+| [src/host/speech-process.ts](src/host/speech-process.ts) | 启动、复用和取消语音子进程 | 改推理隔离、超时或取消行为时 |
+| [src/host/speech-worker.ts](src/host/speech-worker.ts) | 用 sherpa-onnx 运行本机识别和合成 | 改 ASR/TTS 引擎、参数或音色时 |
+| [src/host/voice-routes.ts](src/host/voice-routes.ts) | 提供模型列表，负责一轮 ASR、LLM、TTS 的调度 | 改模型选择、错误处理或对话顺序时 |
 | [src/shared/contract.ts](src/shared/contract.ts) | Host 和客户端共享的常量与接口类型 | 修改双方都要使用的路由或数据字段时 |
 
 ## 自动生成的内容
@@ -69,6 +83,8 @@ dsh_plg/
 | --- | --- |
 | `.git/` | `git init` 创建。Git 在这里管理本地提交、分支和索引，通过 Git 命令使用 |
 | `node_modules/` | npm 根据锁文件安装的开发依赖 |
+| DSH 本机模型目录 | `npm run setup:models` 安装识别和合成模型，并记录标准 Node.js 路径，目录位于 DSH 数据区 |
 | `dist/host.js` | `npm run build` 生成的 Host 插件入口，DSH 的 Node 环境加载它 |
 | `dist/client.js` | `npm run build` 生成的客户端入口，DSH 的客户端模块加载器加载它 |
-| `dsh-voice-pet-0.1.0.tgz` | `npm pack` 生成的安装归档，改版本后文件名也会变化 |
+| `dist/speech-worker.js` | `npm run build` 生成的本机语音推理子进程入口 |
+| `dsh-voice-pet-0.2.2.tgz` | `npm pack` 生成的安装归档，改版本后文件名也会变化 |

@@ -1,28 +1,31 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { HEALTH_PATH, PANEL_ID, type HostHealth } from '../shared/contract'
+import { createVoiceRoutes, type LlmService, type RouteHandler } from './voice-routes'
 
 type Dispose = () => void
 
 interface HostContext {
   effect(start: () => Dispose, label?: string): unknown
   webServer: {
-    register(route: {
-      kind: 'exact'
-      path: string
-      handler: (request: IncomingMessage, response: ServerResponse) => void
-    }): Dispose
+    register(route: { kind: 'exact'; path: string; handler: RouteHandler }): Dispose
   }
+  llm: LlmService
 }
 
 export const name = PANEL_ID
-export const inject = ['webServer']
+export const inject = ['webServer', 'llm']
 
 export function apply(ctx: HostContext): void {
-  // DSH 停用插件时会调用 register 返回的清理函数。
-  ctx.effect(
-    () => ctx.webServer.register({ kind: 'exact', path: HEALTH_PATH, handler: serveHealth }),
-    PANEL_ID + ': health route',
-  )
+  ctx.effect(() => {
+    const voice = createVoiceRoutes(ctx.llm)
+    const unregister = [{ path: HEALTH_PATH, handler: serveHealth }, ...voice.routes].map(
+      (route) => ctx.webServer.register({ kind: 'exact', ...route }),
+    )
+    return () => {
+      voice.dispose()
+      unregister.forEach((dispose) => dispose())
+    }
+  }, PANEL_ID + ': routes and speech')
 }
 
 function serveHealth(request: IncomingMessage, response: ServerResponse): void {
@@ -30,7 +33,6 @@ function serveHealth(request: IncomingMessage, response: ServerResponse): void {
     response.writeHead(405, { Allow: 'GET' }).end()
     return
   }
-
   const body: HostHealth = { plugin: PANEL_ID, status: 'ready' }
   response.writeHead(200, {
     'Content-Type': 'application/json; charset=utf-8',

@@ -1,6 +1,6 @@
 {
   "name": "dsh-voice-pet",
-  "version": "0.1.0",
+  "version": "0.2.2",
   "description": "Windows 纯软件语音桌宠的 DeepSeek Harness 插件。",
   "type": "module",
   "engines": {
@@ -13,6 +13,7 @@
   "files": [
     "dist/host.js",
     "dist/client.js",
+    "dist/speech-worker.js",
     "cordis.patch.yml",
     "README.md"
   ],
@@ -21,7 +22,8 @@
     "build": "node scripts/build.mjs",
     "smoke": "node scripts/smoke.mjs",
     "check": "npm run typecheck && npm run build && npm run smoke",
-    "prepack": "npm run build"
+    "prepack": "npm run build",
+    "setup:models": "node scripts/setup-models.mjs"
   },
   "dsh": {
     "bundle": {
@@ -40,5 +42,8 @@
     "react": "^19.2.0",
     "react-dom": "^19.2.0",
     "typescript": "^5.9.3"
+  },
+  "dependencies": {
+    "sherpa-onnx-node": "2.0.3"
   }
 }
