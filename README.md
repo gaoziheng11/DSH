@@ -33,3 +33,7 @@ npm pack
 
 - 第一次看 TypeScript，按 [tree.md](tree.md) 的顺序读源码。
 - 安装插件包、在 DSH 中检查录音和定位错误，按 [开发手册](docs/development.md) 操作。
+
+## 许可证
+
+[MIT](LICENSE)

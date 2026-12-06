@@ -20,6 +20,7 @@
 dsh_plg/
 ├── .gitattributes
 ├── .gitignore
+├── LICENSE
 ├── README.md
 ├── tree.md
 ├── package.json
@@ -77,6 +78,7 @@ dsh_plg/
 | --- | --- | --- |
 | [.gitattributes](.gitattributes) | 为 Git 规定文本文件的换行方式 | 仓库需要不同的换行约定时 |
 | [.gitignore](.gitignore) | 让 Git 忽略依赖、构建产物、归档与环境变量文件 | 新的工具开始生成临时文件时 |
+| [LICENSE](LICENSE) | MIT 许可证，说明合作者可以修改和再分发 | 更换许可证时 |
 | [README.md](README.md) | 项目简介和最快的本地检查步骤 | 启动或交付方式变化时 |
 | [tree.md](tree.md) | 逐文件说明与建议阅读顺序，就是本页 | 新增、删除或移动文件时 |
 | [package.json](package.json) | npm 工程清单。包含包名、版本、脚本、依赖和 DSH 包入口 | 改版本、依赖、脚本或 DSH 装配方式时 |
