@@ -4,9 +4,9 @@
 
 仓库在 <https://github.com/xixizeze/DSH>。
 
-在 DSH 侧栏打开「语音桌宠」，选择模型，点击「开启连续对话」。桌宠检测到你说完就开始处理并回答，播报完继续听。右侧可设置「说话打断播报」，默认为开启。点击「关闭连续对话」释放麦克风。
+在 DSH 侧栏打开「语音桌宠」，选择模型，点击「开启连续对话」。连续模式采用在线 ASR → 流式 LLM → 分段 TTS：边说边显示识别文字，说完后边生成边播报，麦克风持续监听。右侧可设置「说话打断播报」，默认为开启。点击「关闭连续对话」释放麦克风。
 
-也可点击「开始录音」，说完后点击「结束并发送」。两种模式都已移除 15 秒自动提交，较长的录音会分段识别，再合成一轮对话。识别和合成可分别选择本机或 DeepSeek 云端，语音设置中也可以切换回复音色。
+也可点击「开始录音」，说完后点击「结束并发送」。连续模式使用新增的本机中英双语在线 Zipformer，保留模型状态增量识别；手动录音保留 SenseVoice / DeepSeek 云端识别，长录音分段转写。两种模式的回复都支持流式文本和分段音频，可选择本机 Kokoro 或 DeepSeek 云端合成。升级后先运行 `npm run setup:models` 下载新增在线模型，重新构建并安装插件。详见[流式链路说明](docs/streaming.md)。
 
 选用本机 ASR 或 TTS 时，「本机推理加速」会显示可用设备。Windows x64 上的兼容 NVIDIA 显卡可以安装 CUDA 组件和浮点权重，装好后自动使用。发生驱动、库或显存错误时会回退到 CPU。详情见[开发手册](docs/development.md)。
 
@@ -23,11 +23,12 @@ Set-Location E:\MyDIY\dsh_plg
 npm ci
 npm run setup:models
 npm run check
-npm run smoke -- --speech
+node scripts/smoke.mjs --speech
+node scripts/streaming-smoke.mjs --speech
 npm pack
 ~~~
 
-`npm pack` 生成 `dsh-voice-pet-0.7.1.tgz`。本机语音模型只需下载一次，单独保存在 DSH 数据目录。两项语音引擎都选云端时只需配置 DeepSeek API Key。
+`npm pack` 生成本地修复版 `dsh-voice-pet-0.7.2.tgz`。本版保留被打断轮次的用户问题，支持暂停后结合原问题继续回答，流式采集与停播时序不变。本机语音模型只需下载一次，单独保存在 DSH 数据目录。手动录音的两项语音引擎都选云端时只需配置 DeepSeek API Key；连续流式模式需要本机在线 ASR 和随包提供的 VAD。
 
 克隆仓库后按上面的命令构建。插件已发布到 npm：<https://www.npmjs.com/package/dsh-voice-pet>。在 DSH 插件管理器里搜「语音桌宠」，或执行 `dsh plugin --profile desktop add dsh-voice-pet@0.7.1`，即可按包名安装。
 

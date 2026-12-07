@@ -75,6 +75,7 @@ export type CredentialSource = 'plugin' | 'dsh' | 'none'
 
 export interface SpeechAvailability {
   localAsr: boolean
+  streamingAsr?: boolean
   vadReady: boolean
   localTts: boolean
   credentialSource: CredentialSource
@@ -94,6 +95,7 @@ export interface AgentTurn {
   transcript: string
   reply: string
   usedClock?: boolean
+  interrupted?: boolean
 }
 
 export interface AgentState {
@@ -106,3 +108,10 @@ export interface VoiceReply extends AgentTurn {
   audio?: string
   error?: string
 }
+
+export const STREAM_ASR_PATH = '/voice-pet/v1/stream-asr'
+export type TurnEvent =
+  | { type: 'text'; delta: string }
+  | { type: 'audio'; audio: string }
+  | { type: 'done'; result: VoiceReply }
+  | { type: 'error'; error: string }

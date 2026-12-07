@@ -3,12 +3,32 @@
     "release": "asr-models",
     "folder": "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17",
     "sha256": "7d1efa2138a65b0b488df37f8b89e3d91a60676e416f515b952358d83dfd347e",
-    "required": ["model.int8.onnx", "tokens.txt"]
+    "required": [
+      "model.int8.onnx",
+      "tokens.txt"
+    ]
   },
   "tts": {
     "release": "tts-models",
     "folder": "kokoro-int8-multi-lang-v1_1",
     "sha256": "259c9c8bc906d6078e4e0570421885dabb68b539c2f970fcbb890a58eeaf3e9c",
-    "required": ["model.int8.onnx", "voices.bin", "tokens.txt", "lexicon-us-en.txt", "lexicon-zh.txt"]
+    "required": [
+      "model.int8.onnx",
+      "voices.bin",
+      "tokens.txt",
+      "lexicon-us-en.txt",
+      "lexicon-zh.txt"
+    ]
+  },
+  "onlineAsr": {
+    "release": "asr-models",
+    "folder": "sherpa-onnx-streaming-zipformer-small-bilingual-zh-en-2023-02-16",
+    "sha256": "2b7c63322b32e5e0f2526043a1103366119ca58dd615cd7105a37c01db9553d7",
+    "required": [
+      "encoder-epoch-99-avg-1.int8.onnx",
+      "decoder-epoch-99-avg-1.onnx",
+      "joiner-epoch-99-avg-1.int8.onnx",
+      "tokens.txt"
+    ]
   }
 }

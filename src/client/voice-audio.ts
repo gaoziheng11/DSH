@@ -82,6 +82,10 @@ export async function playVoice(context: AudioContext, wav: string, signal: Abor
   signal.throwIfAborted()
   const bytes = Uint8Array.from(atob(wav), (char) => char.charCodeAt(0))
   const buffer = await context.decodeAudioData(bytes.buffer)
+  return playBuffer(context, buffer, signal)
+}
+
+async function playBuffer(context: AudioContext, buffer: AudioBuffer, signal: AbortSignal, when?: number): Promise<void> {
   signal.throwIfAborted()
   const source = context.createBufferSource()
   source.buffer = buffer
@@ -103,13 +107,39 @@ export async function playVoice(context: AudioContext, wav: string, signal: Abor
       resolve()
     }
     try {
-      source.start()
+      source.start(when)
       signal.addEventListener('abort', cancel, { once: true })
     } catch (error) {
       release()
       reject(error)
     }
   })
+}
+
+/** Decode ahead and schedule adjacent phrases on the audio clock to avoid decode gaps. */
+export class StreamingPlayback {
+  private until = 0
+  private pending: Promise<void>[] = []
+  constructor(
+    private readonly context: AudioContext,
+    private readonly signal: AbortSignal,
+    private readonly onError: (error: unknown) => void,
+  ) {}
+
+  async enqueue(wav: string) {
+    this.signal.throwIfAborted()
+    const bytes = Uint8Array.from(atob(wav), (char) => char.charCodeAt(0))
+    const buffer = await this.context.decodeAudioData(bytes.buffer)
+    this.signal.throwIfAborted()
+    const when = Math.max(this.context.currentTime, this.until)
+    this.until = when + buffer.duration
+    const playing = playBuffer(this.context, buffer, this.signal, when)
+    void playing.catch(this.onError)
+    this.pending.push(playing)
+    if (this.pending.length >= 3) await this.pending.shift()
+  }
+
+  async finish() { await Promise.all(this.pending) }
 }
 
 async function toPcm(audio: AudioBuffer, signal: AbortSignal): Promise<ArrayBuffer> {

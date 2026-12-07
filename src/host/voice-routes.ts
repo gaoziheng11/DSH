@@ -1,3 +1,5 @@
+import { StreamingSpeech, writeEvent } from './streaming-output'
+import { createStreamingAsrRoutes } from './streaming-asr-routes'
 import {
   ACCELERATION_PATH, AGENT_PATH, CANCEL_TURN_PATH, CREDENTIAL_PATH, MAX_PCM_BYTES, MAX_PERSONA_CHARS, MAX_TRANSCRIPT_CHARS,
   MODELS_PATH, REASONING_PATH, SAMPLE_RATE, TRANSCRIBE_PATH, TURN_PATH,
@@ -25,10 +27,12 @@ export function createVoiceRoutes(llm: LlmService, credentials: () => Credential
   const speech = new SpeechProcess(acceleration)
   const recognizer = new SpeechProcess(acceleration)
   const listener = createListenRoutes()
+  const online = createStreamingAsrRoutes()
   let recognizing = false
   let currentTurn: { id: string; controller: AbortController } | undefined
   const agent = createAgent(llm)
   const lifecycle = new AbortController()
+  let cachedDraft: { key: string; at: number; answer: { reply: string; usedClock: boolean } } | undefined
   let busy = false
   let settingAgent = false
 
@@ -77,7 +81,7 @@ export function createVoiceRoutes(llm: LlmService, credentials: () => Credential
           return id ? [{ id, name: model.name || id }] : []
         }),
         speechReady: localAsr && localTts,
-        speech: { localAsr, localTts, vadReady: listener.ready(), ...await credentialStatus(credentials()) },
+        speech: { localAsr, localTts, streamingAsr: online.ready(), vadReady: listener.ready(), ...await credentialStatus(credentials()) },
         agent: await agent.state(),
       }
       sendJson(response, 200, body)
@@ -115,6 +119,9 @@ export function createVoiceRoutes(llm: LlmService, credentials: () => Credential
 
   const turn: RouteHandler = async (request, response) => {
     if (!acceptLocal(request, response, 'POST')) return
+    const streaming = query(request).get('stream') === '1'
+    const draft = streaming && query(request).get('draft') === '1'
+    let output: StreamingSpeech | undefined
     const fromText = request.headers['content-type'] === 'application/json'
     if (request.headers['x-voice-pet-request'] !== 'turn'
       || (!fromText && request.headers['content-type'] !== 'application/octet-stream')) {
@@ -145,7 +152,7 @@ export function createVoiceRoutes(llm: LlmService, credentials: () => Credential
       return
     }
     if ((!fromText && settings.asr === 'local' && !recognizer.available('asr'))
-      || (settings.tts === 'local' && !speech.available('tts'))) {
+      || (!draft && settings.tts === 'local' && !speech.available('tts'))) {
       sendJson(response, 503, { error: '所选本机语音模型尚未安装。请执行 npm run setup:models。' })
       return
     }
@@ -157,13 +164,19 @@ export function createVoiceRoutes(llm: LlmService, credentials: () => Credential
     const timeout = AbortSignal.timeout(90_000)
     const signal = AbortSignal.any([client.signal, timeout, lifecycle.signal])
     const result: VoiceReply = { transcript: '', reply: '' }
+    const turnId = params.get('turnId') ?? ''
+    let accepted = false
+    let remembered = false
+    let partialReply = ''
     const onClose = () => { if (!response.writableEnded) client.abort() }
     response.once('close', onClose)
     const respond = () => {
       if (response.destroyed || client.signal.aborted || lifecycle.signal.aborted) return
       if (result.reply) {
         const { transcript, reply, usedClock } = result
-        result.turns = agent.remember({ transcript, reply, usedClock })
+        cachedDraft = undefined
+        result.turns = agent.remember({ transcript, reply, usedClock }, turnId)
+        remembered = true
       }
       sendJson(response, 200, result)
     }
@@ -179,7 +192,7 @@ export function createVoiceRoutes(llm: LlmService, credentials: () => Credential
         }
         stage = 'asr'
       }
-      const useCloud = (!fromText && settings.asr === 'deepseek') || settings.tts === 'deepseek'
+      const useCloud = (!fromText && settings.asr === 'deepseek') || (!draft && settings.tts === 'deepseek')
       const key = useCloud ? await resolveSpeechKey(credentials()) : undefined
       signal.throwIfAborted()
       if (useCloud && !key) {
@@ -214,8 +227,49 @@ export function createVoiceRoutes(llm: LlmService, credentials: () => Credential
         return
       }
 
+      accepted = !draft
+      if (streaming) {
+        response.writeHead(200, {
+          'Content-Type': 'application/x-ndjson; charset=utf-8', 'Cache-Control': 'no-store',
+          'X-Accel-Buffering': 'no',
+        })
+        response.flushHeaders()
+        output = new StreamingSpeech(async (text) => {
+          signal.throwIfAborted()
+          const audio = settings.tts === 'deepseek' && key
+            ? await synthesizeDeepSeek(text, settings.cloudVoice, key, signal)
+            : await speech.run({ operation: 'tts', text, voice: settings.localVoice }, signal)
+          await writeEvent(response, { type: 'audio', audio }, signal)
+        })
+        stage = 'llm'
+        const draftKey = JSON.stringify([provider, model, reasoningEffort, result.transcript])
+        const emit = async (delta: string) => {
+          if (!draft) partialReply += delta
+          await writeEvent(response, { type: 'text', delta }, signal)
+          if (!draft) await output!.push(delta)
+        }
+        const reuse = !draft && cachedDraft?.key === draftKey && Date.now() - cachedDraft.at < 15_000 ? cachedDraft.answer : undefined
+        const answer = reuse ?? await agent.reply(provider, model, result.transcript, signal, reasoningEffort, emit)
+        if (reuse) await emit(reuse.reply)
+        if (draft && !answer.usedClock) cachedDraft = { key: draftKey, at: Date.now(), answer }
+        result.reply = answer.reply
+        result.usedClock = answer.usedClock
+        stage = 'tts'
+        if (!draft) await output.finish()
+        signal.throwIfAborted()
+        if (!draft) {
+          cachedDraft = undefined
+          result.turns = agent.remember({ transcript: result.transcript, ...answer }, turnId)
+          remembered = true
+        }
+        await writeEvent(response, { type: 'done', result }, signal)
+        response.end()
+        return
+      }
+
       stage = 'llm'
-      const answer = await agent.reply(provider, model, result.transcript, signal, reasoningEffort)
+      const answer = await agent.reply(provider, model, result.transcript, signal, reasoningEffort,
+        async (delta) => { partialReply += delta })
       result.reply = answer.reply
       result.usedClock = answer.usedClock
       stage = 'tts'
@@ -226,6 +280,13 @@ export function createVoiceRoutes(llm: LlmService, credentials: () => Credential
       signal.throwIfAborted()
       respond()
     } catch (error) {
+      if (response.headersSent && streaming) {
+        if (!response.destroyed) {
+          response.end(JSON.stringify({ type: 'error', error: client.signal.aborted ? '本轮对话已取消。' : timeout.aborted ? '处理超时。' : failure[stage] }) + '\n')
+        }
+        client.abort()
+        return
+      }
       if (client.signal.aborted || lifecycle.signal.aborted) {
         sendJson(response, 410, { error: '本轮对话已取消。' })
         return
@@ -234,6 +295,14 @@ export function createVoiceRoutes(llm: LlmService, credentials: () => Credential
         : error instanceof DeepSeekSpeechError ? error.message : failure[stage]
       respond()
     } finally {
+      // Confirmed user input survives cancellation; speculative ASR drafts do not.
+      // This synchronous memory update never delays stopping audio or inference.
+      if (accepted && !remembered) {
+        cachedDraft = undefined
+        agent.remember({ transcript: result.transcript, reply: result.reply || partialReply,
+          usedClock: result.usedClock, interrupted: true }, turnId)
+      }
+      if (output) { client.abort(); await output.settled() }
       response.off('close', onClose)
       currentTurn = undefined
       busy = false
@@ -305,8 +374,12 @@ export function createVoiceRoutes(llm: LlmService, credentials: () => Credential
     }
     const id = query(request).get('turnId')
     const turn = currentTurn
-    if (id && turn?.id === id) turn.controller.abort()
-    sendJson(response, 200, { cancelled: !!id && turn?.id === id })
+    const active = !!id && turn?.id === id
+    if (active) turn.controller.abort()
+    // Generation can finish while buffered audio is still playing in the client.
+    const interrupted = !!id && agent.interrupt(id)
+    if (active || interrupted) cachedDraft = undefined
+    sendJson(response, 200, { cancelled: active || interrupted })
   }
 
   const updateAgent: RouteHandler = async (request, response) => {
@@ -322,6 +395,7 @@ export function createVoiceRoutes(llm: LlmService, credentials: () => Credential
     }
 
     settingAgent = true
+    cachedDraft = undefined
     try {
       const body = await readJson(request, MAX_PERSONA_CHARS * 6 + 200)
       if (!body || typeof body !== 'object' || !('action' in body)) {
@@ -388,6 +462,7 @@ export function createVoiceRoutes(llm: LlmService, credentials: () => Credential
       { path: TRANSCRIBE_PATH, handler: transcribe },
       { path: CANCEL_TURN_PATH, handler: cancelTurn },
       ...listener.routes,
+      ...online.routes,
       { path: CREDENTIAL_PATH, handler: credential },
       { path: AGENT_PATH, handler: updateAgent },
     ],
@@ -396,6 +471,7 @@ export function createVoiceRoutes(llm: LlmService, credentials: () => Credential
       speech.stop()
       recognizer.stop()
       listener.dispose()
+      online.dispose()
       acceleration.dispose()
     },
   }

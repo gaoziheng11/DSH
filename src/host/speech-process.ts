@@ -6,7 +6,7 @@ import files from './model-files.json'
 import { speechModelRoot, type CudaWorker, type SpeechCuda } from './speech-cuda'
 import type { LocalSpeechDevice } from '../shared/contract'
 
-export type SpeechRequest = { operation: 'asr' | 'vad'; audio: string } | { operation: 'tts'; text: string; voice: number }
+export type SpeechRequest = { operation: 'online-asr'; audio: string; reset: boolean; final: boolean } | { operation: 'asr' | 'vad'; audio: string } | { operation: 'tts'; text: string; voice: number }
 export type SpeechResult = { value: string } | { error: string }
 
 const workerPath = fileURLToPath(new URL('./speech-worker.js', import.meta.url))

@@ -1,3 +1,4 @@
+import { streamReply } from './streaming-api'
 import React, { useEffect, useRef, useState } from 'react'
 import {
   AGENT_PATH, MAX_AGENT_TURNS, MODELS_PATH, PANEL_ID, REASONING_PATH, defaultSpeech, isCloudVoice, isLocalVoice,
@@ -8,7 +9,7 @@ import { AgentSettings } from './AgentSettings'
 import { SpeechSettings } from './SpeechSettings'
 import { startVoiceAudio, type VoiceAudio } from './voice-audio'
 import { startContinuousVoice, type ContinuousPhase } from './continuous-voice'
-import { cancelVoiceTurn, replyToText, transcribeRecording } from './voice-turn-api'
+import { cancelVoiceTurn, transcribeRecording } from './voice-turn-api'
 
 type Phase = 'idle' | 'opening' | ContinuousPhase
 
@@ -204,7 +205,7 @@ export function VoiceConversation({ disabled, onActiveChange }: ConversationProp
   }
 
   async function startListening() {
-    if (disabled || agentBusy || active.current || !ready || !catalog?.speech.vadReady) return
+    if (disabled || agentBusy || active.current || !ready || !catalog?.speech.vadReady || !catalog.speech.streamingAsr || speech.asr !== 'local') return
     const session: Session = { kind: 'continuous', controller: new AbortController() }
     open(session)
     try {
@@ -266,9 +267,19 @@ export function VoiceConversation({ disabled, onActiveChange }: ConversationProp
       const transcript = await transcribeRecording(pcm, speech.asr, signal)
       signal.throwIfAborted()
       round.submitted = true
-      const answer = await replyToText(transcript, {
+      let replyText = ''
+      const answer = await streamReply(transcript, {
         provider: catalog.provider, model, speech, reasoningEffort,
-      }, round.id, signal)
+      }, round.id, signal, async (event) => {
+        if (active.current !== round) return
+        if (event.type === 'text') {
+          replyText += event.delta
+          acceptAnswer({ transcript, reply: replyText })
+        } else if (event.type === 'audio') {
+          setPhase('speaking')
+          await round.audio!.play(event.audio)
+        }
+      })
       round.submitted = false
       if (active.current !== round) return
       acceptAnswer(answer)
@@ -339,7 +350,7 @@ export function VoiceConversation({ disabled, onActiveChange }: ConversationProp
             <div className="dvp-actions">
               {phase === 'idle' && <>
                 <button className="dvp-primary" type="button"
-                  disabled={disabled || agentBusy || !ready || !catalog?.speech.vadReady}
+                  disabled={disabled || agentBusy || !ready || !catalog?.speech.vadReady || !catalog.speech.streamingAsr || speech.asr !== 'local'}
                   onClick={() => void startListening()}>开启连续对话</button>
                 <button type="button" disabled={disabled || agentBusy || !ready}
                   onClick={() => void start()}>开始录音</button>
@@ -360,6 +371,7 @@ export function VoiceConversation({ disabled, onActiveChange }: ConversationProp
             {(turns ?? []).map((turn, index) => <React.Fragment key={index}>
               <div className="dvp-message"><strong>你说</strong><p>{turn.transcript}</p></div>
               <div className="dvp-message" data-side="pet"><strong>桌宠</strong><p>{turn.reply}</p>
+                {turn.interrupted && <small className="dvp-muted">回答已打断，问题已保留</small>}
                 {turn.usedClock && <small className="dvp-muted">已查询本机时间</small>}
               </div>
             </React.Fragment>)}
@@ -367,6 +379,7 @@ export function VoiceConversation({ disabled, onActiveChange }: ConversationProp
             {result?.transcript && !result.turns && <div className="dvp-message">
               <strong>你说</strong><p>{result.transcript}</p>
             </div>}
+            {result?.reply && !result.turns && <div className="dvp-message" data-side="pet"><strong>桌宠</strong><p>{result.reply}</p></div>}
             {agentNotice && <p className="dvp-muted" role="status">{agentNotice}</p>}
             {!turns?.length && !result && !error && !agentNotice
               && <p className="dvp-muted">桌宠会参考当前对话最近 {MAX_AGENT_TURNS} 轮。</p>}
@@ -420,6 +433,8 @@ export function VoiceConversation({ disabled, onActiveChange }: ConversationProp
           {!loading && !catalogError && !model && <p className="dvp-muted">请选择或配置一个可用的 DSH 模型。</p>}
           {!loading && catalog && !catalog.speech.vadReady
             && <p className="dvp-muted">本机人声检测未就绪，仍可手动录音。</p>}
+          {speech.asr !== 'local' && <p className="dvp-muted">连续流式对话请选本机识别；云端识别支持手动录音。</p>}
+          {catalog && !catalog.speech.streamingAsr && <p className="dvp-muted">在线 ASR 模型未就绪，请运行 npm run setup:models 后刷新。</p>}
           {localMissing && <p className="dvp-muted">所选本机语音模型未就绪，请运行 npm run setup:models 后刷新。</p>}
         </aside>
       </div>
