@@ -1,8 +1,10 @@
-import { LISTEN_PATH, VAD_FRAME_BYTES, WORKLET_PATH, type VoiceReply } from '../shared/contract'
+import { MAX_TRANSCRIPT_CHARS, LISTEN_PATH, VAD_FRAME_BYTES, WORKLET_PATH, type VoiceReply } from '../shared/contract'
 import { getJson } from './panel-api'
-import { microphoneOptions, playVoice } from './voice-audio'
+import { microphoneOptions, StreamingPlayback } from './voice-audio'
 import { VoiceActivity } from './voice-activity'
-import { appendTranscript, cancelVoiceTurn, replyToText, transcribeSegment, type VoiceTurnOptions } from './voice-turn-api'
+import { cancelVoiceTurn, type VoiceTurnOptions } from './voice-turn-api'
+
+import { closeOnlineAsr, onlineAsr, streamReply } from './streaming-api'
 
 export type ContinuousPhase = 'listening' | 'recording' | 'processing' | 'speaking'
 
@@ -18,9 +20,14 @@ interface Settings extends VoiceTurnOptions {
 interface Round {
   controller: AbortController
   id: string
-  submitted: boolean
-  segments: Promise<string>
+  segments: Promise<void>
+  frames: ArrayBuffer[]
   pending: number
+  sequence: number
+  transcript: string
+  ended: boolean
+  draft?: { controller: AbortController; id: string }
+  timer?: ReturnType<typeof setTimeout>
 }
 
 const silence = new ArrayBuffer(VAD_FRAME_BYTES)
@@ -29,6 +36,7 @@ const maxQueuedFrames = 128
 
 export async function startContinuousVoice(settings: Settings, signal: AbortSignal): Promise<void> {
   signal.throwIfAborted()
+  if (settings.speech.asr !== 'local') throw new Error('连续流式对话需要选择本机在线识别；云端 ASR 可用于手动录音。')
   if (!navigator.mediaDevices?.getUserMedia || typeof AudioWorkletNode === 'undefined') {
     throw new Error('当前 DSH 页面不支持连续录音。')
   }
@@ -55,7 +63,9 @@ export async function startContinuousVoice(settings: Settings, signal: AbortSign
   function cancelRound() {
     if (!round) return
     round.controller.abort()
-    if (round.submitted) cancelVoiceTurn(round.id)
+    cancelVoiceTurn(round.id)
+    closeOnlineAsr(round.id)
+    cancelDraft(round)
     round = undefined
   }
 
@@ -76,29 +86,73 @@ export async function startContinuousVoice(settings: Settings, signal: AbortSign
     }).catch(() => {})
   }
 
+  function cancelDraft(current: Round) {
+    clearTimeout(current.timer)
+    if (current.draft) {
+      current.draft.controller.abort()
+      cancelVoiceTurn(current.draft.id)
+      current.draft = undefined
+    }
+  }
+
+  function partial(current: Round, transcript: string) {
+    if (round !== current || current.controller.signal.aborted) return
+    if (transcript.length > MAX_TRANSCRIPT_CHARS) throw new Error('本轮语音过长，请分成几轮。')
+    if (current.transcript === transcript) return
+    current.transcript = transcript
+    settings.result({ transcript, reply: '' })
+    cancelDraft(current)
+    if (current.ended || !transcript) return
+    // Chat APIs cannot append input to an in-flight prompt: replace the speculative
+    // generation whenever the online hypothesis changes. Never speak or remember drafts.
+    current.timer = setTimeout(() => {
+      if (round !== current || current.ended) return
+      const draft = { controller: new AbortController(), id: crypto.randomUUID() }
+      current.draft = draft
+      void streamReply(transcript, { ...settings, reasoningEffort: settings.getReasoningEffort() },
+        draft.id, AbortSignal.any([current.controller.signal, draft.controller.signal]), async () => {}, true,
+      ).catch(() => { /* Final generation reports actionable errors. */ })
+    }, 350)
+  }
+
+  function sendFrames(current: Round, final = false) {
+    if (!final && current.frames.length < 3) return
+    const pcm = new Uint8Array(current.frames.length * VAD_FRAME_BYTES)
+    current.frames.forEach((frame, i) => pcm.set(new Uint8Array(frame), i * VAD_FRAME_BYTES))
+    current.frames = []
+    if (++current.pending > 32) {
+      failRound(current, new Error('在线识别跟不上录音，请检查本机负载。'))
+      return
+    }
+    const sequence = current.sequence++
+    current.segments = current.segments.then(async () => {
+      current.controller.signal.throwIfAborted()
+      const result = await onlineAsr(current.id, sequence, pcm.buffer, final, current.controller.signal)
+      partial(current, result.transcript)
+    }).finally(() => current.pending--)
+    void current.segments.catch((error: unknown) => failRound(current, error))
+  }
+
   const activity = new VoiceActivity({
     start() {
       cancelRound()
       round = {
-        id: crypto.randomUUID(), controller: new AbortController(),
-        submitted: false, pending: 0, segments: Promise.resolve(''),
+        id: crypto.randomUUID(), controller: new AbortController(), segments: Promise.resolve(),
+        frames: [], pending: 0, sequence: 0, transcript: '', ended: false,
       }
       update('recording')
     },
-    segment(pcm) {
-      const current = round
-      if (!current) return
-      if (current.pending >= 8) {
-        failRound(current, new Error('语音识别未能跟上录音，请稍后再说。'))
-        return
-      }
-      current.pending++
-      current.segments = current.segments.then(async (previous) => appendTranscript(previous,
-        await transcribeSegment(pcm, settings.speech.asr, current.controller.signal),
-      )).finally(() => current.pending--)
-      void current.segments.catch((error: unknown) => failRound(current, error))
+    frame(pcm) {
+      if (!round) return
+      round.frames.push(pcm)
+      sendFrames(round)
     },
+    segment() {},
     end() {
+      if (!round) return
+      round.ended = true
+      cancelDraft(round)
+      sendFrames(round, true)
       if (round) void answer(round)
     },
   })
@@ -113,32 +167,32 @@ export async function startContinuousVoice(settings: Settings, signal: AbortSign
 
   async function answer(current: Round) {
     update('processing')
+    const playback = new StreamingPlayback(context, current.controller.signal, (error) => failRound(current, error))
+    let replyText = ''
     try {
-      const transcript = await current.segments
-      if (signal.aborted || current !== round) return
-      if (!transcript) {
-        settings.error(new Error('这次没有听清，请再说一次。'))
-        return
-      }
-      current.submitted = true
-      const reply = await replyToText(transcript, {
+      await current.segments
+      current.controller.signal.throwIfAborted()
+      if (round !== current) return
+      if (!current.transcript) throw new Error('这次没有听清，请再说一次。')
+      const reply = await streamReply(current.transcript, {
         ...settings, reasoningEffort: settings.getReasoningEffort(),
-      }, current.id, current.controller.signal)
-      current.submitted = false
-      if (signal.aborted || current !== round) return
-      settings.result(reply)
-      if (reply.audio) {
-        update('speaking')
-        try {
-          await playVoice(context, reply.audio, current.controller.signal)
-        } finally {
-          if (current === round) playbackEnded = performance.now()
+      }, current.id, current.controller.signal, async (event) => {
+        if (round !== current) return
+        if (event.type === 'text') {
+          replyText += event.delta
+          settings.result({ transcript: current.transcript, reply: replyText })
+        } else if (event.type === 'audio') {
+          update('speaking')
+          await playback.enqueue(event.audio)
         }
-      }
+      })
+      await playback.finish()
+      if (round === current) settings.result(reply)
     } catch (error) {
       failRound(current, error)
     } finally {
       if (!signal.aborted && current === round) {
+        playbackEnded = performance.now()
         round = undefined
         update('listening')
       }

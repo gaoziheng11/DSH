@@ -1,6 +1,6 @@
 {
   "name": "dsh-voice-pet",
-  "version": "0.7.1",
+  "version": "0.7.2",
   "description": "Windows 纯软件语音桌宠的 DeepSeek Harness 插件。",
   "license": "MIT",
   "type": "module",
@@ -49,14 +49,18 @@
     "typecheck": "tsc --noEmit",
     "build": "node scripts/build.mjs",
     "smoke": "node scripts/smoke.mjs",
-    "check": "npm run typecheck && npm run build && npm run smoke",
+    "check": "npm run typecheck && npm run build && npm run smoke && npm run smoke:stream && npm run smoke:continuous",
     "prepack": "npm run build",
-    "setup:models": "node scripts/setup-models.mjs"
+    "setup:models": "node scripts/setup-models.mjs",
+    "smoke:stream": "node scripts/streaming-smoke.mjs",
+    "smoke:continuous": "node scripts/continuous-smoke.mjs"
   },
   "dsh": {
     "bundle": {
       "patch": "./cordis.patch.yml",
-      "platforms": ["win32"]
+      "platforms": [
+        "win32"
+      ]
     },
     "client": {
       "platform": "web",

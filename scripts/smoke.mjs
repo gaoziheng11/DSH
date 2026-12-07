@@ -174,7 +174,7 @@ async function checkHost() {
     },
   }
   host.apply(ctx)
-  assert.equal(routes.size, 11)
+  assert.equal(routes.size, 12)
   globalThis.fetch = async (input, options) => {
     const url = new URL(input)
     if (url.origin !== 'https://api.deepseek.com') return await nativeFetch(input, options)
@@ -325,15 +325,18 @@ async function checkHost() {
     })
     assert.deepEqual(await cancel.json(), { cancelled: true })
     assert.equal((await cancelledRound).status, 410)
-    assert.equal((await (await fetch(baseUrl + modelsPath)).json()).agent.turns.length, 1)
+    const interruptedHistory = (await (await fetch(baseUrl + modelsPath)).json()).agent.turns
+    assert.equal(interruptedHistory.length, 2)
+    assert.equal(interruptedHistory[1].transcript, '取消测试。')
+    assert.equal(interruptedHistory[1].interrupted, true)
 
     transcript = '几点了？'
     const clock = await (await cloudTurn('&reasoningEffort=low')).json()
     assert.deepEqual(requestedEfforts.slice(-2), ['low', 'low'])
     assert.equal(clock.error, undefined)
     assert.equal(clock.usedClock, true)
-    assert.equal(clock.turns.length, 2)
-    assert.equal(clock.turns[1].reply, spoken)
+    assert.equal(clock.turns.length, 3)
+    assert.equal(clock.turns[2].reply, spoken)
     assert.deepEqual(await (await agent({ action: 'reset' })).json(), { persona, turns: [] })
 
     transcript = '开启新话题。'

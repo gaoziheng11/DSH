@@ -2,6 +2,7 @@ import { MAX_PCM_BYTES, VAD_FRAME_BYTES } from '../shared/contract'
 import { segmentOverlap } from './voice-turn-api'
 
 interface Events {
+  frame?(pcm: ArrayBuffer): void
   start(): void
   segment(pcm: ArrayBuffer): void
   end(): void
@@ -28,6 +29,16 @@ export class VoiceActivity {
       this.speaking = true
       this.newFrames = this.frames.length
       this.events.start()
+      if (this.events.frame) {
+        for (const buffered of this.frames) this.events.frame(buffered)
+        this.frames = []
+      }
+      return
+    }
+    if (this.events.frame) {
+      this.events.frame(frame)
+      this.frames = []
+      if (!speech) { this.clear(); this.events.end() }
       return
     }
     this.newFrames++

@@ -27,11 +27,15 @@ for (const { release, folder, sha256, required } of Object.values(files)) {
     archive = join(downloads, process.pid + '-' + name)
     const url = 'https://github.com/k2-fsa/sherpa-onnx/releases/download/' + release + '/' + name
     console.log('下载 ' + name)
-    run(process.platform === 'win32' ? 'curl.exe' : 'curl', [
-      '--fail', '--location', '--retry', '2', '--connect-timeout', '20',
-      '--max-time', '600', '--output', archive, url,
-    ])
-    if (await digest(archive) !== sha256) throw new Error('模型归档的 SHA-256 与官方校验值不一致。')
+    // Python's verified TLS also works on Windows installations where curl's
+    // Schannel certificate-signature validation fails. Extraction already needs Python.
+    run('python', ['-c', [
+      'import sys, urllib.request, shutil',
+      'with urllib.request.urlopen(sys.argv[1], timeout=120) as response:',
+      '    with open(sys.argv[2], "wb") as target:',
+      '        shutil.copyfileobj(response, target)',
+    ].join('\n'), url, archive])
+    if (await digest(archive) !== sha256) throw new Error('模型归档的 SHA-256 与模型清单中的校验值不一致。')
     await rename(archive, cached)
     archive = cached
   }

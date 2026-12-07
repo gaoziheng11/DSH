@@ -22,6 +22,12 @@ interface Recognizer {
   getResult(stream: RecognitionStream): { text: string }
 }
 
+interface OnlineStream extends RecognitionStream { inputFinished(): void }
+interface OnlineRecognizer extends Recognizer {
+  createStream(): OnlineStream
+  isReady(stream: OnlineStream): boolean
+}
+
 interface Vad {
   acceptWaveform(samples: Float32Array): void
   isDetected(): boolean
@@ -49,6 +55,7 @@ if (cuda) {
 }
 const sherpa = require('sherpa-onnx-node') as {
   Vad: new (config: object, bufferSizeInSeconds: number) => Vad
+  OnlineRecognizer: new (config: object) => OnlineRecognizer
   OfflineRecognizer: new (config: object) => Recognizer
   OfflineTts: new (config: object) => Synthesizer
   GenerationConfig: new (config: object) => object
@@ -69,6 +76,9 @@ process.on('message', (request: SpeechRequest) => {
     switch (request.operation) {
       case 'vad':
         result = { value: detectVoice(request.audio) }
+        break
+      case 'online-asr':
+        result = { value: transcribeOnline(request.audio, request.reset, request.final) }
         break
       case 'asr':
         result = { value: transcribe(request.audio) }
@@ -168,4 +178,34 @@ function speak(text: string, voice: number): string {
     pcm.writeInt16LE(sample, i * 2)
   }
   return encodeWav(pcm, audio.sampleRate).toString('base64')
+}
+
+let onlineRecognizer: OnlineRecognizer | undefined
+let onlineStream: OnlineStream | undefined
+function transcribeOnline(audio: string, reset: boolean, final: boolean): string {
+  const folder = join(root, files.onlineAsr.folder)
+  onlineRecognizer ??= new sherpa.OnlineRecognizer({
+    featConfig: { sampleRate: SAMPLE_RATE, featureDim: 80 },
+    modelConfig: {
+      transducer: {
+        encoder: join(folder, files.onlineAsr.required[0]),
+        decoder: join(folder, files.onlineAsr.required[1]),
+        joiner: join(folder, files.onlineAsr.required[2]),
+      },
+      tokens: join(folder, 'tokens.txt'), numThreads: 2, provider: 'cpu', modelType: 'zipformer',
+    },
+    decodingMethod: 'greedy_search', enableEndpoint: false,
+  })
+  if (reset) onlineStream = onlineRecognizer.createStream()
+  if (!onlineStream) throw new Error('Online stream has not been started')
+  onlineStream.acceptWaveform({ samples: decodePcm(audio), sampleRate: SAMPLE_RATE })
+  if (final) {
+    // Flush the encoder's right context so the last syllable is not lost.
+    onlineStream.acceptWaveform({ samples: new Float32Array(SAMPLE_RATE / 2), sampleRate: SAMPLE_RATE })
+    onlineStream.inputFinished()
+  }
+  while (onlineRecognizer.isReady(onlineStream)) onlineRecognizer.decode(onlineStream)
+  const text = onlineRecognizer.getResult(onlineStream).text.trim()
+  if (final) onlineStream = undefined
+  return text
 }
