@@ -11,7 +11,7 @@ const headers = { 'Content-Type': 'application/json', 'X-Voice-Pet-Request': 'te
 
 export function postTeam<T>(agentId: string, data: Record<string, unknown>, signal?: AbortSignal) {
   return getJson<T>(TEAM_PATH, { method: 'POST', headers, body: JSON.stringify({ ...data, agentId }),
-    signal: signal ?? AbortSignal.timeout(data.action === 'send' ? 35_000 : 20_000) })
+    signal: signal ?? AbortSignal.timeout(data.action === 'authorize-notifications' ? 70_000 : 45_000) })
 }
 
 export function useTeam(agentId?: string) {
@@ -55,6 +55,7 @@ interface Props {
 export function TeamBar({ view, configure, refresh, onConnectionChanged, connectionDisabled, say, disabled }: Props) {
   const [open, setOpen] = useState(false)
   const [read, setRead] = useState<{ id: string; text: string }>()
+  const [feedback, setFeedback] = useState('')
   const [error, setError] = useState('')
   const [sending, setSending] = useState(false)
   const [filter, setFilter] = useState<'all' | 'active' | 'past'>('all')
@@ -79,8 +80,10 @@ export function TeamBar({ view, configure, refresh, onConnectionChanged, connect
   async function action(data: Record<string, unknown>) {
     setSending(true)
     setError('')
+    setFeedback('')
     try {
-      const value = await postTeam<{ text?: string }>(view.owner, data)
+      const value = await postTeam<{ text?: string; status?: string }>(view.owner, data)
+      if (value.status) setFeedback(value.status)
       if (value.text && typeof data.id === 'string') setRead({ id: data.id, text: value.text })
       if (data.action === 'start-plan') setFilter('all')
       refresh()
@@ -98,6 +101,7 @@ export function TeamBar({ view, configure, refresh, onConnectionChanged, connect
         signal: AbortSignal.timeout(15_000),
       })
       setRead(undefined)
+      setFeedback('')
       onConnectionChanged()
       refresh()
     } catch (cause) { setError(describeError(cause)) }
@@ -132,13 +136,35 @@ export function TeamBar({ view, configure, refresh, onConnectionChanged, connect
       </div>
       <div className="dvp-wechat">
         <div className="dvp-team-line">
-          <strong><Icon name="message" />电脑版微信{view.background && ' · 后台'}</strong>
-          <span className="dvp-muted" role="status">{view.wechat ? view.connection : '打开微信聊天列表，保持窗口展开。'}</span>
+          <strong><Icon name="message" />电脑版微信{view.background && ' · 持续检查'}</strong>
+          <span className="dvp-muted" role="status">{view.wechat ? view.connection : '登录微信后连接，可在“管理团队”开启托盘提醒。'}</span>
           <button type="button" disabled={sending || connectionDisabled} onClick={() => void toggleWeChat()}
             title={connectionDisabled ? '请在对话空闲时切换连接' : undefined}>
             {view.wechat ? '断开微信' : '连接微信'}</button>
         </div>
         {!view.wechat && <p className="dvp-muted">在本机识别未读预览。云端播报会收到朗读内容，智能拟稿会将来信发给当前模型。发送前需确认。</p>}
+        {view.wechat && <>
+          {view.tray && <div className="dvp-receivers">
+            <span data-ready={view.signal === 'ready'}>闪烁提醒 · {view.signal === 'ready' ? '监听中' : view.signal === 'unavailable' ? '不可用' : '启动中'}</span>
+            <span data-ready={view.access === 'allowed'}>通知预览 · {!view.notifications ? '未开启' :
+              view.access === 'allowed' ? '已授权' : view.access === 'unavailable' ? '不可用' :
+              view.access === 'denied' ? '被系统拒绝' : view.access === 'unspecified' ? '待授权' : '检测中'}</span>
+          </div>}
+          {view.hint && <p className="dvp-warning">微信发出了提醒，暂未读到对应预览。可以在后台展开微信核对。</p>}
+          <div className="dvp-small-actions dvp-receive-actions">
+            <button type="button" disabled={sending} onClick={() => void action({ action: 'restore', background: true })}
+              title="展开微信并放到其他窗口后面，随后读取未读列表">放到后台查看</button>
+            {view.source !== 'window' && <button type="button" disabled={sending}
+              onClick={() => void action({ action: 'restore' })}>展开微信</button>}
+            <button type="button" onClick={configure}>托盘提醒设置</button>
+            {view.notifications && view.access === 'unspecified' && <button type="button" disabled={sending}
+              onClick={() => void action({ action: 'authorize-notifications' })}>请求 Windows 通知权限</button>}
+            {view.hint && <button type="button" disabled={sending}
+              onClick={() => void action({ action: 'dismiss-hint', id: view.hint })}>忽略提醒</button>}
+          </div>
+          {view.access === 'denied' && <p className="dvp-muted">可在 Windows 隐私设置中检查通知访问权限。</p>}
+          {feedback && view.source === 'window' && <p className="dvp-muted" role="status">{feedback}</p>}
+        </>}
         {view.inbox.length > 0 && <div className="dvp-small-actions">
           {view.inbox.map(m => <button type="button" key={m.id} disabled={sending}
             aria-pressed={m.id === read?.id} onClick={() => void action({ action: 'read', id: m.id })}>选择并查看 · {m.from}</button>)}
@@ -202,13 +228,20 @@ function TaskRow({ job, owner, busy, action, refresh }: {
         <strong>回复给 {card.from}</strong>
         <button type="button" disabled={busy} onClick={() => void action({ action: 'cancel', jobId: job.id })}>取消任务</button>
       </div>
-      <p className="dvp-muted">未读预览 · {card.original}</p>
+      <p className="dvp-muted">{card.needsCheck ? '后台预览' : '未读预览'} · {card.original}</p>
       <p className="dvp-team-plain">{card.draft}</p>
       <div className="dvp-team-line">
+        {card.needsCheck ? <>
+          <span className="dvp-muted">将展开微信并放到其他窗口后面。核对未读会话后，还需单独确认发送。</span>
+          <button type="button" className="dvp-primary" disabled={busy} onClick={() => void action({
+            action: 'verify', jobId: job.id, nonce: card.nonce,
+          })}>在后台核对微信会话</button>
+        </> : <>
         <span className="dvp-muted">请核对预览和收件人。提交期间请勿操作微信。</span>
         <button type="button" className="dvp-primary" disabled={busy} onClick={() => void action({
           action: 'send', jobId: job.id, from: card.from, draft: card.draft, nonce: card.nonce,
         })}>确认发送给 {card.from}</button>
+        </>}
       </div>
     </div>}
   </article>

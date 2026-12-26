@@ -3,6 +3,7 @@ import { createRevealRoute } from './reveal-route'
 import { AgentWorkspace, ContextBudgetError, type LlmComplete } from './agent-workspace'
 import { Team } from './team'
 import type { WeChatAdapter } from './wechat'
+import type { TrayServices } from './wechat-tray'
 import { TEAM_PATH } from '../shared/team'
 import { createWorkspaceRoutes } from './workspace-routes'
 import { StreamingSpeech, writeEvent } from './streaming-output'
@@ -29,7 +30,7 @@ const failure = {
   tts: '回复已生成，本机语音合成失败。可以查看文字回复。',
 }
 
-export function createVoiceRoutes(llm: LlmService, credentials: () => CredentialStore | undefined, services: () => Agents | undefined = () => undefined, runtime: Runtime = {}, wechat?: WeChatAdapter) {
+export function createVoiceRoutes(llm: LlmService, credentials: () => CredentialStore | undefined, services: () => Agents | undefined = () => undefined, runtime: Runtime = {}, wechat?: WeChatAdapter, tray?: TrayServices) {
   const acceleration = new SpeechCuda()
   const speech = new SpeechProcess(acceleration)
   const recognizer = new SpeechProcess(acceleration)
@@ -54,7 +55,7 @@ export function createVoiceRoutes(llm: LlmService, credentials: () => Credential
     return text || blocks
   }
   workspace.connectLlm(complete)
-  const team = new Team(workspace, work, complete, wechat)
+  const team = new Team(workspace, work, complete, wechat, tray)
   let announcing: AbortController | undefined
   const agent = createAgent(llm, workspace)
   const lifecycle = new AbortController()
@@ -62,7 +63,7 @@ export function createVoiceRoutes(llm: LlmService, credentials: () => Credential
   let busy = false
   let settingAgent = false
   const management = createWorkspaceRoutes(workspace, () => work.busy() || busy || settingAgent || recognizing || online.active(),
-    (value) => { settingAgent = value; cachedDraft = undefined })
+    (value) => { settingAgent = value; cachedDraft = undefined; if (!value) team.sync() })
 
   const teamRoute = team.routeHandler(async (text, data) => {
     if (busy || settingAgent || announcing || !isLocalVoice(data.localVoice) || !isCloudVoice(data.cloudVoice))

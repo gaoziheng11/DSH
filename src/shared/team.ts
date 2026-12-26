@@ -27,6 +27,8 @@ export interface TeamConfig {
   wakeWord: string
   wechat: boolean
   background?: boolean
+  tray?: boolean
+  notifications?: boolean
 }
 
 export const MAX_STEPS = 6
@@ -75,11 +77,15 @@ export interface Incoming {
   id: string
   from: string
   text: string
-  channel: 'uia' | 'ocr'
+  channel: 'uia' | 'ocr' | 'notification'
+  /** A preview is never a send target. */
+  expires?: number
+  window?: string
 }
+export type NotificationAccess = 'allowed' | 'denied' | 'unspecified' | 'unavailable'
 export interface JobView extends Omit<Job, 'result' | 'project'> {
   requests?: Interaction[]
-  review?: { from: string; original: string; draft: string; nonce: string }
+  review?: { from: string; original: string; draft: string; nonce: string; needsCheck?: boolean }
 }
 export interface TeamView {
   owner: string
@@ -92,6 +98,12 @@ export interface TeamView {
   wakeWord: string
   wechat: boolean
   connection?: string
+  tray?: boolean
+  notifications?: boolean
+  access?: NotificationAccess
+  signal?: 'starting' | 'ready' | 'unavailable'
+  source?: 'window' | 'minimized' | 'notifications' | 'waiting'
+  hint?: string
   inbox: Pick<Incoming, 'id' | 'from'>[]
   notice?: { id: string; text: string }
   error?: string

@@ -581,11 +581,14 @@ export class AgentWorkspace {
           || (data.wakeWord.trim() && !spokenKey(data.wakeWord))) throw new Error('唤醒词或微信设置无效。')
         if (p.team?.members.some(member => spokenKey(member.name) === spokenKey(String(data.wakeWord))))
           throw new Error('唤醒词不能与子代理名字重复。')
-        if (!data.wechat && p.team?.wechat && p.jobs?.some(job => job.kind === 'wechat' && pending(job.status)))
+        const tray = data.wechat && (data.tray ?? p.team?.tray) === true
+        const notifications = tray && (data.notifications ?? p.team?.notifications) === true
+        if ((!data.wechat || tray !== !!p.team?.tray || notifications !== !!p.team?.notifications)
+            && p.team?.wechat && p.jobs?.some(job => job.kind === 'wechat' && pending(job.status)))
           throw new Error('请先处理或取消微信任务。')
         const background = data.background === undefined ? p.team?.background : data.background
         p.team = { members: p.team?.members ?? [], wakeWord: data.wakeWord.trim(), wechat: data.wechat,
-          background: data.wechat && background === true }
+          background: data.wechat && background === true, tray, notifications }
         break
       }
       case 'save-member':
