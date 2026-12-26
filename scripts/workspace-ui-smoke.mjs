@@ -2,6 +2,8 @@ import assert from 'node:assert/strict'
 import { build } from 'esbuild'
 import { createServer } from 'node:http'
 import { once } from 'node:events'
+import { randomUUID } from 'node:crypto'
+import { pathToFileURL } from 'node:url'
 import { mkdtemp, rm, mkdir, access } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, dirname, resolve } from 'node:path'
@@ -10,21 +12,33 @@ import { chromium } from 'playwright-core'
 const temp = await mkdtemp(join(tmpdir(), 'dsh-workspace-ui-'))
 const prior = process.env.DSH_VOICE_PET_AGENT_PATH
 process.env.DSH_VOICE_PET_AGENT_PATH = join(temp, 'agent.json')
+process.env.DSH_VOICE_PET_DATA_ROOT = join(temp, 'workspace')
 const bundle = await build({ stdin: { contents: `
 import React from 'react'; import { createRoot } from 'react-dom/client';
 import { VoicePetPanel } from './src/client/VoicePetPanel'
 createRoot(document.getElementById('app')).render(<VoicePetPanel />)
 `, resolveDir: process.cwd(), loader: 'tsx' }, bundle: true, write: false, platform: 'browser', format: 'iife' })
-const routes = new Map()
-let dispose
-const host = await import('../dist/host.js')
-host.apply({
-  effect(start) { dispose = start() },
-  webServer: { register({ path, handler }) { routes.set(path, handler); return () => routes.delete(path) } },
-  llm: { listProviders: () => [], listModels: async () => [], async *stream() {} },
-})
+const probe = resolve('dist', 'ui-probe-' + randomUUID() + '.mjs')
+await build({ entryPoints: ['src/host/voice-routes.ts'], platform: 'node', format: 'esm', bundle: true, outfile: probe })
+const { createVoiceRoutes } = await import(pathToFileURL(probe).href)
+const sent = []
+let inbox = []
+const mockWeChat = async request => {
+  if (request.action === 'scan') return { mode: 'ocr', window: 'fixture', version: '4.x（模拟）', rows: inbox }
+  sent.push(request)
+  inbox = []
+  return { submitted: true }
+}
+const host = createVoiceRoutes({
+    listProviders: () => [{ id: 'local-test' }], listModels: async () => [{ id: 'test' }],
+    async *stream() {
+      yield { type: 'text-delta', text: '可以，明天下午三点见。' }
+      yield { type: 'finish', reason: { kind: 'completed' } }
+    },
+}, () => undefined, undefined, {}, mockWeChat)
+const routes = new Map(host.routes.map(r => [r.path, r.handler]))
 const server = createServer((req, res) => {
-  if (req.url === '/') { res.setHeader('Content-Type', 'text/html; charset=utf-8'); res.end('<!doctype html><html><meta charset="utf-8"><title>Agent workspace test</title><body style="margin:0;background:#f3f5f7"><div id="app"></div><script src="/test.js"></script></body></html>'); return }
+  if (req.url === '/') { res.setHeader('Content-Type', 'text/html; charset=utf-8'); res.end('<!doctype html><html><meta charset="utf-8"><title>Agent workspace test</title><body style="margin:0;background:#f3f5f7"><div id="app" style="height:100vh"></div><script src="/test.js"></script></body></html>'); return }
   if (req.url === '/test.js') { res.setHeader('Content-Type', 'text/javascript'); res.end(bundle.outputFiles[0].contents); return }
   const handler = routes.get(req.url.split('?')[0])
   if (handler) void handler(req, res); else res.writeHead(404).end()
@@ -44,6 +58,7 @@ try {
   const errors = []
   page.on('pageerror', (error) => errors.push(String(error)))
   const base = 'http://127.0.0.1:' + server.address().port
+  await page.addInitScript(() => localStorage.setItem('dsh-voice-pet:speech-preferences', JSON.stringify({ tts: 'off', asr: 'off' })))
   await page.goto(base)
   page.setDefaultTimeout(9000)
   await page.getByRole('button', { name: '设置', exact: true }).click()
@@ -73,11 +88,60 @@ try {
   await page.setViewportSize({ width: 560, height: 900 })
   await page.screenshot({ path: 'outputs/agent-workspace-mobile.png', fullPage: true })
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 2), false, 'Workspace must not overflow narrow layouts')
+  await page.setViewportSize({ width: 1120, height: 860 })
+  const button = name => page.getByRole('button', { name, exact: true })
+  await button('关闭').click()
+  await button('管理团队').click()
+  await page.getByLabel('子代理名字').fill('小微')
+  await page.getByLabel('子代理人格').fill('自然简洁，语气温和。')
+  await button('添加子代理').click()
+  await button('小微 · 微信回复').waitFor()
+  await page.getByLabel('子代理名字').fill('小码')
+  await page.getByLabel('工作类型').selectOption('code')
+  await button('添加子代理').click()
+  await button('小码 · 编程与验证').waitFor()
+  await page.screenshot({ path: 'outputs/team-settings.png' })
+  await button('关闭').click()
+  await button('团队任务').click()
+  assert.equal(await page.getByText('手动转入微信消息').count(), 0)
+  await button('连接微信').click()
+  await page.getByText(/本机窗口识别 · 0 个未读会话/).waitFor()
+  inbox = [{ channel: 'ocr', window: 'fixture', from: '测试同事', avatar: 'blue', badge: '2', preview: '明天下午三点开会，可以吗？' }]
+  await page.getByText('微信有新消息，测试同事发来的。').waitFor()
+  await button('选择并查看 · 测试同事').waitFor()
+  await page.screenshot({ path: 'outputs/wechat-connected.png' })
+  await button('收起团队').click()
+  const ask = async (q, answer) => {
+    await page.getByLabel('输入消息').fill(q)
+    await button('发送').click()
+    await page.locator('.dvp-transcript .dvp-bubble[data-side=pet]').filter({ hasText: answer }).last().waitFor()
+  }
+  await ask('说了什么', '测试同事说')
+  await ask('让子代理过来', '我是小微')
+  await ask('回复微信，礼貌地答应他', '发前请你确认')
+  await ask('回复得怎么样了', '草稿待确认')
+  await button('1 项待确认').click()
+  await button('确认发送给 测试同事').waitFor()
+  await page.getByText('可以，明天下午三点见。', { exact: true }).waitFor()
+  await page.screenshot({ path: 'outputs/team-chat.png' })
+  await page.setViewportSize({ width: 440, height: 820 })
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 2), false, 'Team overflow')
+  await page.screenshot({ path: 'outputs/team-narrow.png' })
+  assert.equal(sent.length, 0)
+  await button('确认发送给 测试同事').click()
+  await page.getByText('已提交给微信', { exact: true }).waitFor()
+  assert.equal(sent.length, 1)
+  assert.equal(sent[0].target.from, '测试同事')
+  assert.equal(sent[0].text, '可以，明天下午三点见。')
+  await button('断开微信').click()
+  await button('连接微信').waitFor()
+  assert.equal(await page.getByText('选择并查看 · 测试同事').count(), 0)
   assert.deepEqual(errors, [])
   assert.equal(await page.getByRole('alert').count(), 0)
-  console.log('Browser UI passed: create/switch agents, edit persona, create/upload/index knowledge, add memory, isolation and narrow layout. Screenshots in outputs/.')
+  console.log('Browser UI passed: profiles, knowledge, memory, isolation, simulated WeChat connection, handoff, confirmation, disconnect and narrow layout. Screenshots in outputs/.')
 } finally {
-  await browser?.close(); dispose?.(); server.closeAllConnections(); await new Promise((resolve) => server.close(resolve))
+  await browser?.close(); host.dispose(); server.closeAllConnections(); await new Promise((resolve) => server.close(resolve))
+  await rm(probe, { force: true })
   if (prior === undefined) delete process.env.DSH_VOICE_PET_AGENT_PATH; else process.env.DSH_VOICE_PET_AGENT_PATH = prior
   assert.equal(dirname(temp), resolve(tmpdir()))
   await rm(temp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })

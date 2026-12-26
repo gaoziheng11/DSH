@@ -5,6 +5,8 @@ import { dirname, join, resolve, isAbsolute, relative, extname, basename } from 
 import { fork, type ChildProcess } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import type { AgentTurn } from '../shared/contract'
+import { isCloudVoice, isLocalVoice } from '../shared/contract'
+import { pending, specialties, spokenKey, type Member, type Specialty } from '../shared/team'
 import type { AgentProfile, ContextUsage, Library, MemoryEntry, KnowledgeSource, SavedTurn, WorkspaceView } from '../shared/workspace'
 import { SearchIndex, estimateTokens, truncateTokens } from './retrieval'
 import { nodeExecutable } from './node-runtime'
@@ -165,6 +167,13 @@ export class AgentWorkspace {
     }
     if (!this.profiles.some((p) => p.id === this.activeId)) throw new Error('当前 Agent 不存在。')
     for (const p of this.profiles) {
+      // A restarted host cannot know the outcome of a side effect. Never replay it.
+      for (const job of p.jobs ?? []) {
+        if (!pending(job.status)) continue
+        job.status = job.status === 'sending' ? 'uncertain' : 'interrupted'
+        job.step = '上次运行中断，请核对实际结果。'
+        job.updated = Date.now()
+      }
       // 旧数据用 autoMemory 布尔值，迁移成以分钟为单位的间隔。
       const legacy = p as AgentProfile & { autoMemory?: boolean }
       if (typeof p.distillMinutes !== 'number') p.distillMinutes = legacy.autoMemory === false ? 0 : 10
@@ -220,7 +229,7 @@ export class AgentWorkspace {
     this.reindexHistory(p)
   }
   view(): WorkspaceView {
-    const { turns, excludedEvidence, ...agent } = this.active
+    const { turns, excludedEvidence, jobs, ...agent } = this.active
     // 工作集每次读取时按当前人格、摘要和未归档对话重算，旧数据也能立即显示。
     const usage = { ...agent.usage, workingSet: this.workingSetTokens(this.active) }
     return { activeId: this.activeId, agents: this.profiles.map(({ id, name }) => ({ id, name })),
@@ -563,7 +572,45 @@ export class AgentWorkspace {
   async command(data: Record<string, unknown>) {
     await this.ready
     const p = this.active
+    const working = (p.jobs ?? []).some(job => pending(job.status))
+    if (working && ['switch-agent', 'create-agent', 'delete-agent', 'paths'].includes(String(data.action)))
+      throw new Error('还有子代理任务未结束。请先处理或取消任务，再切换主代理或迁移数据。')
     switch (data.action) {
+      case 'team-settings': {
+        if (typeof data.wakeWord !== 'string' || data.wakeWord.length > 20 || typeof data.wechat !== 'boolean'
+          || (data.wakeWord.trim() && !spokenKey(data.wakeWord))) throw new Error('唤醒词或微信设置无效。')
+        if (p.team?.members.some(member => spokenKey(member.name) === spokenKey(String(data.wakeWord))))
+          throw new Error('唤醒词不能与子代理名字重复。')
+        if (!data.wechat && p.team?.wechat && p.jobs?.some(job => job.kind === 'wechat' && pending(job.status)))
+          throw new Error('请先处理或取消微信任务。')
+        p.team = { members: p.team?.members ?? [], wakeWord: data.wakeWord.trim(), wechat: data.wechat }
+        break
+      }
+      case 'save-member':
+      case 'remove-member': {
+        const team = p.team ?? { members: [], wakeWord: '', wechat: false }
+        const old = team.members.find(m => m.id === data.id)
+        if (!old && (data.id !== undefined || data.action === 'remove-member')) throw new Error('找不到这个子代理。')
+        if (old && p.jobs?.some(job => job.memberId === old.id && pending(job.status))) throw new Error('该子代理还有任务待处理。')
+        if (data.action === 'remove-member') {
+          team.members = team.members.filter(m => m !== old)
+          break
+        }
+        const name = requiredText(data.name, 24)
+        const key = spokenKey(name)
+        if (!key || /^(主代理|总代理|子代理|子代里|分代理|主助手|主智能体|子智能体)$/.test(key)
+          || key === spokenKey(p.name) || key === spokenKey(team.wakeWord) || team.members.some(m => m !== old && spokenKey(m.name) === key))
+          throw new Error('请用不重名的称呼，避开主代理、子代理和唤醒词。')
+        if (typeof data.kind !== 'string' || !Object.hasOwn(specialties, data.kind)
+          || typeof data.persona !== 'string' || data.persona.length > 1800
+          || !isCloudVoice(data.cloudVoice) || !isLocalVoice(data.localVoice)) throw new Error('工作类型、人格或音色无效。')
+        const member: Member = { id: old?.id ?? uuid(), name, kind: data.kind as Specialty, duty: requiredText(data.duty, 1200),
+          persona: data.persona.trim(), localVoice: data.localVoice, cloudVoice: data.cloudVoice }
+        if (old) Object.assign(old, member)
+        else team.members.push(member)
+        p.team = team
+        break
+      }
       case 'create-agent': {
         if (this.profiles.length >= 25) throw new Error('最多创建 25 个 Agent。')
         const next = profile(requiredText(data.name, 80))
@@ -583,6 +630,7 @@ export class AgentWorkspace {
       }
       case 'configure-agent': {
         const name = requiredText(data.name, 80)
+        if (p.team?.members.some(member => spokenKey(member.name) === spokenKey(name))) throw new Error('主代理与子代理不能重名。')
         if (typeof data.persona !== 'string' || data.persona.length > 1800) throw new Error('人格过长。')
         const limit = Number(data.windowTokens), reserve = Number(data.reserveTokens), days = Number(data.memoryDays)
         const minutes = Number(data.distillMinutes)

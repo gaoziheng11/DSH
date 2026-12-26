@@ -32,6 +32,7 @@ function turnParams(options: VoiceTurnOptions, id: string, draft: boolean): URLS
     cloudVoice: options.speech.cloudVoice,
   })
   if (options.projectId) params.set('projectId', options.projectId)
+  if (options.continuousId) params.set('continuous', options.continuousId)
   if (options.agentId) params.set('agentId', options.agentId)
   if (options.reasoningEffort) params.set('reasoningEffort', options.reasoningEffort)
   return params

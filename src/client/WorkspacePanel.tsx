@@ -1,13 +1,14 @@
 import React, { useEffect, useRef, useState } from 'react'
 import { WORKSPACE_PATH, KNOWLEDGE_FILE_PATH, type WorkspaceView, type MemoryEntry } from '../shared/workspace'
 import { getJson, describeError } from './panel-api'
+import { TeamEditor } from './TeamEditor'
 
 type Action = (body: Record<string, unknown>) => Promise<WorkspaceView | undefined>
 export function knowledgeLink(libraryId: string, fileId: string) {
   return KNOWLEDGE_FILE_PATH + '?' + new URLSearchParams({ libraryId, fileId })
 }
 export function WorkspacePanel({ tab, disabled, onChanged, provider, model }: {
-  tab: 'agents' | 'knowledge' | 'memory' | 'context' | 'paths'
+  tab: 'agents' | 'team' | 'knowledge' | 'memory' | 'context' | 'paths'
   disabled: boolean; onChanged(): void; provider: string; model: string
 }) {
   const [state, setState] = useState<WorkspaceView>()
@@ -82,16 +83,17 @@ export function WorkspacePanel({ tab, disabled, onChanged, provider, model }: {
           {state?.agents.map((agent) => <option key={agent.id} value={agent.id}>{agent.name}</option>)}
         </select>
       </label>
-      <div className="dvp-window" role="status">
+      {tab !== 'team' && <div className="dvp-window" role="status">
         <span>上下文工作集（估算）：{working.toLocaleString()} / {usage?.limit.toLocaleString() ?? '—'} tokens</span>
         <progress aria-label="上下文工作集估算" max={usage?.limit ?? 1} value={Math.min(working, usage?.limit ?? 1)} />
         <small>本轮请求输入约 {usage?.input?.toLocaleString() ?? 0}；压缩后工作集会立即下降，对话仍保留在归档里</small>
-      </div>
+      </div>}
     </div>
     <div className="dvp-workspace-body">
       {disabled && <p className="dvp-muted">当前语音会话运行中；关闭连续对话后可切换智能体或修改配置。</p>}
       {state?.indexing && <p className="dvp-muted" role="status">正在后台更新文件索引，完成后可继续管理。</p>}
       {error || state?.error ? <p className="dvp-error" role="alert">{error || state?.error}</p> : null}
+      {state && tab === 'team' && <TeamEditor key={state.activeId} agent={state.agent} disabled={blocked} act={act} />}
       {state && tab === 'agents' && <>
         <div className="dvp-workspace-row">
           <input aria-label="新智能体名称" placeholder="科研助手 / 生活伙伴" value={name} onChange={(e) => setName(e.target.value)} maxLength={80} disabled={blocked} />

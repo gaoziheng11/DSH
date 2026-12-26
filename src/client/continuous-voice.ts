@@ -3,7 +3,7 @@ import {
   type Interaction, type TurnEvent, type EndpointMode, type VoiceReply,
 } from '../shared/contract'
 import { getJson } from './panel-api'
-import { microphoneOptions, StreamingPlayback } from './voice-audio'
+import { microphoneOptions, playVoice, StreamingPlayback } from './voice-audio'
 import { VoiceActivity } from './voice-activity'
 import { cancelVoiceTurn, type VoiceTurnOptions } from './voice-turn-api'
 
@@ -12,6 +12,8 @@ import { closeOnlineAsr, onlineAsr, streamAudioTurn, streamReply } from './strea
 export type ContinuousPhase = 'listening' | 'recording' | 'processing' | 'speaking'
 
 interface Settings extends VoiceTurnOptions {
+  nextNotice?(id: string, signal: AbortSignal): Promise<string | undefined>
+  teamEnabled?: boolean
   native?: boolean
   interaction?(request: Interaction): void
   interrupt: boolean
@@ -58,7 +60,8 @@ export async function startContinuousVoice(settings: Settings, signal: AbortSign
   const context = new AudioContext({ latencyHint: 'interactive' })
   const ready = context.resume()
   void ready.catch(() => {})
-  const listenPath = LISTEN_PATH + '?' + new URLSearchParams({ session: crypto.randomUUID(), asr: settings.speech.asr })
+  const continuousId = crypto.randomUUID()
+  const listenPath = LISTEN_PATH + '?' + new URLSearchParams({ session: continuousId, asr: settings.speech.asr })
   const queue: ArrayBuffer[] = []
   let checking = false
   let stream: MediaStream | undefined
@@ -69,6 +72,27 @@ export async function startContinuousVoice(settings: Settings, signal: AbortSign
   let graceTimer: ReturnType<typeof setTimeout> | undefined
   let phase: ContinuousPhase = 'listening'
   let playbackEnded = 0
+  let noticeTimer: ReturnType<typeof setInterval> | undefined
+  let notice: AbortController | undefined
+
+  async function announce() {
+    if (!settings.nextNotice || phase !== 'listening' || round || notice || signal.aborted) return
+    const controller = notice = new AbortController()
+    try {
+      const audio = await settings.nextNotice(continuousId, controller.signal)
+      if (!audio || controller.signal.aborted || round) return
+      update('speaking')
+      await playVoice(context, audio, controller.signal)
+      playbackEnded = performance.now()
+    } catch (cause) {
+      if (!controller.signal.aborted && !signal.aborted) settings.error(cause)
+    } finally {
+      if (notice === controller) {
+        notice = undefined
+        if (!signal.aborted && !round && phase !== 'listening') update('listening')
+      }
+    }
+  }
 
   function update(value: ContinuousPhase) {
     phase = value
@@ -100,6 +124,8 @@ export async function startContinuousVoice(settings: Settings, signal: AbortSign
   }
 
   function dispose() {
+    clearInterval(noticeTimer)
+    notice?.abort()
     signal.removeEventListener('abort', dispose)
     cancelRound()
     queue.length = 0
@@ -133,7 +159,7 @@ export async function startContinuousVoice(settings: Settings, signal: AbortSign
     current.transcript = merged
     settings.result({ transcript: merged, reply: '' })
     cancelDraft(current)
-    if (settings.native || current.ended || !transcript) return
+    if (settings.native || settings.teamEnabled || current.ended || !transcript) return
     // Chat APIs cannot append input to an in-flight prompt: replace the speculative
     // generation whenever the online hypothesis changes. Never speak or remember drafts.
     current.timer = setTimeout(() => {
@@ -178,6 +204,8 @@ export async function startContinuousVoice(settings: Settings, signal: AbortSign
 
   const activity = new VoiceActivity({
     start() {
+      notice?.abort()
+      notice = undefined
       if (round?.ended && graceTimer !== undefined) {
         // 停顿窗口内又开口：沿用上一轮文本继续这一轮，避免把一句话切成两轮。
         clearGrace()
@@ -254,7 +282,7 @@ export async function startContinuousVoice(settings: Settings, signal: AbortSign
           settings.result(event.result)
         }
       }
-      const options = { ...settings, reasoningEffort: settings.getReasoningEffort() }
+      const options = { ...settings, continuousId, reasoningEffort: settings.getReasoningEffort() }
       const reply = current.cloud
         ? await streamAudioTurn(concat(current.pcm), options, current.id, current.controller.signal, onEvent)
         : await streamReply(current.transcript, options, current.id, current.controller.signal, onEvent)
@@ -324,6 +352,7 @@ export async function startContinuousVoice(settings: Settings, signal: AbortSign
     input.connect(mic).connect(context.destination)
     started = true
     update('listening')
+    if (settings.nextNotice && settings.speech.tts !== 'off') noticeTimer = setInterval(() => void announce(), 1300)
   } catch (error) {
     dispose()
     throw error

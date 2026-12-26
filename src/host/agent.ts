@@ -78,7 +78,7 @@ export function createAgent(llm: LlmService, workspace = new AgentWorkspace()) {
     },
     remember(turn: AgentTurn, id = '') { return workspace.remember(turn, id) },
     interrupt(id: string) { return workspace.interrupt(id) },
-    async reply(provider: string, model: string, transcript: string, signal: AbortSignal, reasoningEffort?: string, onText?: (delta: string) => Promise<void>) {
+    async reply(provider: string, model: string, transcript: string, signal: AbortSignal, reasoningEffort?: string, onText?: (delta: string) => Promise<void>, briefing = '') {
       await workspace.ready
       signal.throwIfAborted()
       const active = workspace.active
@@ -86,7 +86,7 @@ export function createAgent(llm: LlmService, workspace = new AgentWorkspace()) {
       const systemBase = [prompt || defaultInstruction, voiceInstruction,
         '当前宿主未提供原生工具，不能操作文件。',
         '当前本机日期：' + new Intl.DateTimeFormat('zh-CN', { dateStyle: 'full' }).format(new Date()),
-        ...(active.turns.some((turn) => turn.interrupted) ? [interruptionInstruction] : [])].join('\n\n')
+        ...(active.turns.some((turn) => turn.interrupted) ? [interruptionInstruction] : [])].join('\n\n') + briefing
       const context = workspace.context(transcript, estimateTokens(systemBase))
       const messages: LlmMessage[] = context.turns.flatMap((turn): LlmMessage[] => [
         { role: 'user', content: text(turn.transcript) },

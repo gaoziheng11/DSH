@@ -122,6 +122,22 @@ export const styles = `
 .dvp-head-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .dvp-chat { flex: 1; min-height: 0; display: flex; flex-direction: column; border: 1px solid var(--line);
   border-radius: 18px; background: var(--card); overflow: hidden; }
+.dvp-team { font-size:13px; border-bottom:1px solid var(--line); overflow:auto; flex:none; max-height:45%; }
+.dvp-team-line { display:flex; gap:8px; align-items:center; flex-wrap:wrap; overflow-wrap:anywhere; }
+.dvp-team > .dvp-team-line { padding:9px 14px; background:var(--inset); position:sticky; top:0; z-index:1; }
+.dvp-team-line > span { flex:1; min-width:110px; }
+.dvp-team-line button { padding:6px 10px; }
+.dvp-team-line button[data-attention="true"] { background:var(--primary); color:var(--primary-ink); }
+.dvp-team-who { color:var(--teal); font-size:13px; }
+.dvp-team-body { display:grid; gap:10px; padding:0 14px 12px; }
+.dvp-wechat { display:grid; gap:7px; border-top:1px solid var(--line); padding-top:10px; overflow-wrap:anywhere; min-width:0; }
+.dvp-team-body button { max-width:100%; overflow-wrap:anywhere; white-space:normal; }
+.dvp-team-job { display:grid; gap:6px; border-top:1px solid var(--line); padding:12px 0 0; overflow-wrap:anywhere; min-width:0; }
+.dvp-team-job .dvp-work { max-height:none; }
+.dvp-team-review { padding:12px; background:var(--inset); border-radius:10px; display:grid; gap:6px; }
+.dvp-team .dvp-team-plain, .dvp-bubble.dvp-team-plain { white-space:pre-wrap; overflow-wrap:anywhere; }
+.dvp-team-editor { font-size:13px; }
+.dvp-team-editor textarea { min-height:64px; }
 .dvp-work { max-height: 42%; overflow: auto; overflow-wrap: anywhere; display: grid; gap: 7px; padding: 12px 16px; background: var(--inset); border-bottom: 1px solid var(--line); font-size: 13px; }
 .dvp-work .dvp-composer-row { align-items: center; flex-wrap: wrap; }
 .dvp-approval { flex-shrink: 0; border-top: 1px solid var(--line); }
@@ -222,4 +238,17 @@ export const styles = `
 .dvp-checks { list-style: none; padding: 0; margin: 0; display: grid; gap: 8px; }
 .dvp-checks li { display: flex; gap: 10px; align-items: center; }
 @media (max-width: 640px) { .dvp-drawer-panel { width: 100%; } .dvp-vtabs { width: 120px; } }
+@media (max-width: 540px) {
+  .dvp-chat-head { align-items:center; }
+  .dvp-chat-head h1 { white-space:nowrap; font-size:19px; }
+  .dvp-head-actions { justify-content:flex-end; }
+  .dvp-head-actions .dvp-tag { display:none; }
+  .dvp-team > .dvp-team-line { gap:5px; padding:7px 10px; }
+  .dvp-team > .dvp-team-line > span { flex-basis:100%; order:5; }
+  .dvp-team-who { margin-right:auto; }
+  .dvp-bubble { max-width:94%; }
+  .dvp-team-line button { font-size:12px; padding:5px 7px; }
+  .dvp-field-grid { grid-template-columns:minmax(0,1fr); }
+  .dvp-team-job .dvp-primary { min-width:0; padding:8px 12px; }
+}
 `

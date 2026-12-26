@@ -95,6 +95,7 @@ export interface SpeechAvailability {
 }
 
 export interface ModelCatalog {
+  teamEnabled?: boolean
   native?: boolean
   defaultCwd?: string
   project?: WorkItem
@@ -108,6 +109,7 @@ export interface ModelCatalog {
 }
 
 export interface AgentTurn {
+  id?: string
   transcript: string
   reply: string
   usedClock?: boolean
@@ -120,6 +122,7 @@ export interface AgentState {
 }
 
 export interface VoiceReply extends AgentTurn {
+  aside?: { speaker: string; sleeping?: boolean }
   sources?: KnowledgeSource[]
   turns?: AgentTurn[]
   audio?: string

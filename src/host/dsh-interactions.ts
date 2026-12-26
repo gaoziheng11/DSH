@@ -62,5 +62,6 @@ export class Interactions {
     else return false
     return true
   }
+  cards() { return [...this.pending.values()].map(entry => entry.card) }
   clear() { for (const entry of this.pending.values()) entry.settle() }
 }

@@ -174,7 +174,7 @@ async function checkHost() {
     },
   }
   host.apply(ctx)
-  assert.equal(routes.size, 16)
+  assert.equal(routes.size, 17)
   assert.ok(routes.has('/voice-pet/v1/work'))
   assert.ok(routes.has('/voice-pet/v1/reveal'))
   globalThis.fetch = async (input, options) => {

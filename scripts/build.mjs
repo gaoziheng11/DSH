@@ -1,10 +1,12 @@
 import { readFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import { build } from 'esbuild'
+import { buildWeChat } from './build-wechat.mjs'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
 const manifest = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'))
 const options = { absWorkingDir: root, bundle: true, logLevel: 'info' }
+buildWeChat()
 
 await Promise.all([
   build({

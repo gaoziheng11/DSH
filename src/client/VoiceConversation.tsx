@@ -12,6 +12,7 @@ import { streamReply } from './streaming-api'
 import type { Interaction } from '../shared/contract'
 import { DshPrompt } from './DshPrompt'
 import { WorkBar } from './WorkBar'
+import { TeamBar, postTeam, useTeam } from './TeamBar'
 import { SettingsDrawer } from './SettingsDrawer'
 import { Markdown } from './Markdown'
 
@@ -68,6 +69,7 @@ export function VoiceConversation({ disabled, onActiveChange }: ConversationProp
   const [draft, setDraft] = useState('')
   const [notice, setNotice] = useState('')
   const [settingsOpen, setSettingsOpen] = useState(false)
+  const [openTeam, setOpenTeam] = useState(false)
   const [continuous, setContinuous] = useState(false)
   const [interrupt, setInterrupt] = useState(() => {
     try {
@@ -78,6 +80,12 @@ export function VoiceConversation({ disabled, onActiveChange }: ConversationProp
   })
   const [speech, setSpeech] = useState(loadSpeechPreferences)
   const [catalog, setCatalog] = useState<ModelCatalog>()
+  const team = useTeam(catalog?.agentId)
+  const [asides, setAsides] = useState<Array<VoiceReply & { after?: string }>>([])
+  const [sleeping, setSleeping] = useState(false)
+  const lastTurn = useRef<string | undefined>(undefined)
+  lastTurn.current = catalog?.agent.turns.at(-1)?.id
+  useEffect(() => { setAsides([]) }, [catalog?.agentId])
   const [requested, setRequested] = useState('')
   const [model, setModel] = useState('')
   const [reasoning, setReasoning] = useState<ReasoningSelection>()
@@ -170,8 +178,15 @@ export function VoiceConversation({ disabled, onActiveChange }: ConversationProp
   const turns = catalog?.agent.turns
   useEffect(() => {
     const panel = transcriptPane.current
+    if (!panel || typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(() => { panel.scrollTop = panel.scrollHeight })
+    observer.observe(panel)
+    return () => observer.disconnect()
+  }, [])
+  useEffect(() => {
+    const panel = transcriptPane.current
     if (panel) panel.scrollTop = panel.scrollHeight
-  }, [turns, result, progress])
+  }, [turns, result, progress, asides])
 
   const muted = (speech.tts === 'local' && !catalog?.speech.localTts)
     || (speech.tts === 'deepseek' && catalog?.speech.credentialSource === 'none')
@@ -214,6 +229,16 @@ export function VoiceConversation({ disabled, onActiveChange }: ConversationProp
   }
 
   function acceptAnswer(answer: VoiceReply) {
+    if (answer.aside) {
+      setSleeping(!!answer.aside.sleeping)
+      setResult(undefined)
+      if (answer.reply) {
+        const entry = { ...answer, after: lastTurn.current }
+        setAsides(previous => previous.some(item => item.id === answer.id) ? previous : [...previous.slice(-29), entry])
+      }
+      void team.refresh()
+      return
+    }
     setResult(answer)
     if (answer.turns) {
       const next = answer.turns
@@ -225,11 +250,19 @@ export function VoiceConversation({ disabled, onActiveChange }: ConversationProp
     if (disabled || agentBusy || active.current || !ready || !continuousReady) return
     const session: Session = { kind: 'continuous', controller: new AbortController() }
     open(session)
+    setSleeping(!!team.view?.wakeWord)
     try {
       await startContinuousVoice({
         agentId: catalog.agentId, provider: catalog.provider, model, speech: muted ? { ...speech, tts: 'off' } : speech, interrupt,
         projectId: catalog.project?.id,
         native: catalog.native, interaction,
+        teamEnabled: catalog.teamEnabled,
+        async nextNotice(id, signal) {
+          if (!catalog.agentId || !team.notice.current || muted) return
+          const response = await postTeam<{ audio?: string }>(catalog.agentId,
+            { action: 'announce', id: team.notice.current, session: id, ...speech }, signal)
+          return response.audio
+        },
         progress: detail => setProgress(previous => [...previous, detail]),
         getReasoningEffort: () => latestEffort.current,
         phase(value) {
@@ -299,15 +332,15 @@ export function VoiceConversation({ disabled, onActiveChange }: ConversationProp
     }
   }
 
-  async function sendText() {
-    const text = draft.trim()
+  async function sendText(command?: string) {
+    const text = (command ?? draft).trim()
     if (!text || disabled || agentBusy || active.current || !ready || !catalog) return
     const controller = new AbortController()
     const session: Session = { kind: 'manual', controller, finishing: false }
     open(session)
     setPhase('processing')
     setProgress([])
-    setDraft('')
+    if (!command) setDraft('')
     setNotice('')
     let context: AudioContext | undefined
     try {
@@ -363,6 +396,8 @@ export function VoiceConversation({ disabled, onActiveChange }: ConversationProp
         signal: AbortSignal.timeout(8000),
       })
       setCatalog((previous) => previous && ({ ...previous, agent }))
+      setAsides([])
+      void team.refresh()
       setResult(undefined)
       setProgress([])
       setNotice('')
@@ -377,6 +412,7 @@ export function VoiceConversation({ disabled, onActiveChange }: ConversationProp
   }
 
   const status = progress.length && phase === 'processing' ? '原生 Agent 正在工作…'
+    : phase === 'listening' && sleeping ? '待机 · 请说“' + team.view?.wakeWord + '”'
     : phase !== 'idle' ? labels[phase] : loading ? '正在读取模型…'
     : readingEffort ? '正在读取思考等级…' : ready ? labels.idle : '请检查设置'
   const controlsDisabled = loading || agentBusy || phase !== 'idle'
@@ -384,6 +420,15 @@ export function VoiceConversation({ disabled, onActiveChange }: ConversationProp
   const dshEffort = effortOptions.find(({ id }) => id === selection?.options?.defaultEffort)
   const dshDefault = dshEffort ? '跟随 DSH（' + effortLabel(dshEffort) + '）' : '跟随 DSH'
   const recordingManual = phase === 'recording' && active.current?.kind === 'manual'
+
+  function sideTurns(after?: string) {
+    return asides.filter(item => item.after === after).map(turn => <React.Fragment key={turn.id}>
+      <div className="dvp-bubble dvp-team-plain" data-side="me">{turn.transcript}</div>
+      <div className="dvp-bubble dvp-team-plain" data-side="pet">
+        <strong className="dvp-team-who">{turn.aside?.speaker}</strong>{'  '}{turn.reply}
+      </div>
+    </React.Fragment>)
+  }
 
   return (
     <>
@@ -400,11 +445,16 @@ export function VoiceConversation({ disabled, onActiveChange }: ConversationProp
           </button>
           <span className="dvp-tag">{speech.asr === 'local' ? '本机识别' : speech.asr === 'deepseek' ? '云端识别' : '文字输入'}</span>
           <span className="dvp-tag">{speech.tts === 'local' ? '本机播报' : speech.tts === 'deepseek' ? '云端播报' : '文字回复'}</span>
-          <button type="button" onClick={() => setSettingsOpen(true)}>设置</button>
+          <button type="button" onClick={() => { setOpenTeam(false); setSettingsOpen(true) }}>设置</button>
         </div>
       </header>
 
       <div className="dvp-chat">
+        {team.view && <TeamBar key={team.view.owner} view={team.view} disabled={!ready || controlsDisabled}
+          connectionDisabled={controlsDisabled} onConnectionChanged={() => setCatalog(prev => prev && ({ ...prev, teamEnabled: true }))}
+          configure={() => { setOpenTeam(true); setSettingsOpen(true) }} refresh={team.refresh}
+          say={text => void sendText(text)} />}
+        {team.error && <p role="alert" className="dvp-error">{team.error}</p>}
         {projectsOpen && catalog?.agentId && <WorkBar defaultCwd={catalog.defaultCwd} key={catalog.agentId} agentId={catalog.agentId}
           disabled={controlsDisabled} change={project => {
             setCatalog(previous => previous && ({ ...previous, project }))
@@ -413,6 +463,7 @@ export function VoiceConversation({ disabled, onActiveChange }: ConversationProp
             setNotice(project ? '已绑定 ' + project.cwd + '，可以直接问我项目问题。' : '已返回默认工作区，DSH 工具仍然可用。')
           }} />}
         <div className="dvp-transcript" ref={transcriptPane} aria-live="polite">
+          {sideTurns()}
           {(turns ?? []).map((turn, index) => <React.Fragment key={index}>
             <div className="dvp-bubble" data-side="me"><Markdown text={turn.transcript} /></div>
             <div className="dvp-turn-divider" role="presentation" />
@@ -420,6 +471,7 @@ export function VoiceConversation({ disabled, onActiveChange }: ConversationProp
               {turn.interrupted && <small className="dvp-muted">回答已打断，问题已保留</small>}
               {turn.usedClock && <small className="dvp-muted">已查询本机时间</small>}
             </div>
+            {turn.id && sideTurns(turn.id)}
           </React.Fragment>)}
           {(error || result?.error) && <p role="alert" className="dvp-error">{error || result?.error}</p>}
           {result?.transcript && !result.turns && <div className="dvp-bubble" data-side="me"><Markdown text={result.transcript} /></div>}
@@ -434,7 +486,7 @@ export function VoiceConversation({ disabled, onActiveChange }: ConversationProp
           </details>}
           {agentNotice && <p className="dvp-muted" role="status">{agentNotice}</p>}
           {notice && <p className="dvp-muted" role="status">{notice}</p>}
-          {!turns?.length && !result && !error && !notice
+          {!turns?.length && !asides.length && !result && !error && !notice
             && <p className="dvp-muted dvp-chat-empty">{catalog?.native ? '可以直接问我文件内容，或让我整理资料。连续语音也会调用 DSH 工具，部分操作可直接执行。' : '可以打字、录音，或开启连续会话。'}</p>}
         </div>
 
@@ -485,7 +537,7 @@ export function VoiceConversation({ disabled, onActiveChange }: ConversationProp
         </div>
       </div>
 
-      <SettingsDrawer open={settingsOpen} onClose={() => setSettingsOpen(false)}
+      <SettingsDrawer open={settingsOpen} openTeam={openTeam} onClose={() => setSettingsOpen(false)}
         speech={speech} availability={catalog?.speech} onSpeech={changeSpeech}
         onCredential={(value) => setCatalog((previous) => previous && ({ ...previous, speech: { ...previous.speech, ...value } }))}
         catalog={catalog} provider={provider} model={model}
@@ -497,6 +549,7 @@ export function VoiceConversation({ disabled, onActiveChange }: ConversationProp
         agent={catalog?.agent} onAgentSave={(prompt) => updateAgent('save', prompt)}
         workspaceDisabled={disabled || agentBusy || phase !== 'idle'}
         onWorkspaceChanged={() => {
+          void team.refresh()
           setProjectsOpen(false)
           setProgress([])
           setDraft('')

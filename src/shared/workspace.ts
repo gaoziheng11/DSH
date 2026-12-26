@@ -1,4 +1,5 @@
 import type { AgentTurn } from './contract'
+import type { TeamConfig, Job } from './team'
 
 export const WORKSPACE_PATH = '/voice-pet/v1/workspace'
 export const KNOWLEDGE_FILE_PATH = '/voice-pet/v1/knowledge-file'
@@ -33,6 +34,8 @@ export interface Library {
   scannedAt?: string; error?: string
 }
 export interface AgentProfile {
+  team?: TeamConfig
+  jobs?: Job[]
   conversationKey?: string
   id: string; name: string; persona: string; libraryIds: string[]; turns: SavedTurn[]
   memories: MemoryEntry[]; excludedEvidence: string[]; summary: string; summaryThrough: number
@@ -51,7 +54,7 @@ export interface AgentProfile {
 }
 export interface WorkspaceView {
   activeId: string; agents: { id: string; name: string }[]
-  agent: Omit<AgentProfile, 'turns' | 'excludedEvidence'> & { turnCount: number }
+  agent: Omit<AgentProfile, 'turns' | 'excludedEvidence' | 'jobs'> & { turnCount: number }
   libraries: (Omit<Library, 'files'> & { files: Omit<KnowledgeFile, 'chunks'>[] })[]
   dataRoot: string; libraryRoot: string; indexing: boolean; distilling: boolean
   /** 还有多少轮对话没有被记忆抽取。 */
