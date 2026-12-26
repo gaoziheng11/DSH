@@ -6,7 +6,7 @@ import { fork, type ChildProcess } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import type { AgentTurn } from '../shared/contract'
 import { isCloudVoice, isLocalVoice } from '../shared/contract'
-import { pending, specialties, spokenKey, type Member, type Specialty } from '../shared/team'
+import { MAX_NOTES, pending, specialties, spokenKey, type Member, type Specialty } from '../shared/team'
 import type { AgentProfile, ContextUsage, Library, MemoryEntry, KnowledgeSource, SavedTurn, WorkspaceView } from '../shared/workspace'
 import { SearchIndex, estimateTokens, truncateTokens } from './retrieval'
 import { nodeExecutable } from './node-runtime'
@@ -583,7 +583,9 @@ export class AgentWorkspace {
           throw new Error('唤醒词不能与子代理名字重复。')
         if (!data.wechat && p.team?.wechat && p.jobs?.some(job => job.kind === 'wechat' && pending(job.status)))
           throw new Error('请先处理或取消微信任务。')
-        p.team = { members: p.team?.members ?? [], wakeWord: data.wakeWord.trim(), wechat: data.wechat }
+        const background = data.background === undefined ? p.team?.background : data.background
+        p.team = { members: p.team?.members ?? [], wakeWord: data.wakeWord.trim(), wechat: data.wechat,
+          background: data.wechat && background === true }
         break
       }
       case 'save-member':
@@ -604,7 +606,10 @@ export class AgentWorkspace {
         if (typeof data.kind !== 'string' || !Object.hasOwn(specialties, data.kind)
           || typeof data.persona !== 'string' || data.persona.length > 1800
           || !isCloudVoice(data.cloudVoice) || !isLocalVoice(data.localVoice)) throw new Error('工作类型、人格或音色无效。')
+        const notes = data.notes ?? old?.notes ?? ''
+        if (typeof notes !== 'string' || notes.length > MAX_NOTES) throw new Error('子代理记忆过长。')
         const member: Member = { id: old?.id ?? uuid(), name, kind: data.kind as Specialty, duty: requiredText(data.duty, 1200),
+          notes: data.kind === 'wechat' ? '' : notes.trim(), recallLast: (data.recallLast ?? old?.recallLast) !== false,
           persona: data.persona.trim(), localVoice: data.localVoice, cloudVoice: data.cloudVoice }
         if (old) Object.assign(old, member)
         else team.members.push(member)

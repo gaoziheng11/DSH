@@ -2,8 +2,9 @@ import { randomUUID } from 'node:crypto'
 import type { AgentWorkspace, LlmComplete } from './agent-workspace'
 import type { NativeWork, Selection } from './native-work'
 import { acceptLocal, query, readJson, sendJson, type RouteHandler } from './http'
-import { pending, specialties, spokenKey, type Member, type TeamView } from '../shared/team'
-import { describeJob, TeamJobs } from './team-jobs'
+import { MAX_NOTES, pending, specialties, spokenKey, type JobStatus, type Member, type TeamView } from '../shared/team'
+import { describeJob, describePlan, TeamJobs } from './team-jobs'
+import { namedSteps, TeamPlanner } from './team-planner'
 import { WeChatInbox, type WeChatAdapter } from './wechat'
 
 interface LocalAnswer {
@@ -32,13 +33,26 @@ export class Team {
   private awakeSession?: string
   private lastWakeWord = ''
   private target?: string
-  private announced?: string
+  private announced = new Set<string>()
+  private planner: TeamPlanner
+  private background: ReturnType<typeof setInterval>
   private lastWeChat = 0
   private recent = new Set<string>()
 
   constructor(private workspace: AgentWorkspace, work: NativeWork, complete: LlmComplete, private adapter?: WeChatAdapter) {
     this.inbox = new WeChatInbox(adapter)
     this.jobs = new TeamJobs(workspace, work, complete)
+    this.planner = new TeamPlanner(workspace, work, complete, this.jobs)
+    // The host outlives the panel. Previous installations stay panel-only until opted in.
+    this.background = setInterval(() => {
+      if (!this.workspace.active?.team?.background || !this.leader.team?.wechat) return
+      this.sync()
+      const inbox = this.inbox
+      void inbox.poll()?.then(() => {
+        if (this.inbox === inbox && this.owner === this.workspace.activeId) this.jobs.expireReviews(inbox.messages)
+      })
+    }, 6500)
+    this.background.unref()
   }
 
   private get leader() { return this.workspace.active }
@@ -49,6 +63,11 @@ export class Team {
   private sync() {
     const enabled = !!this.leader.team?.wechat
     if (this.owner !== this.leader.id || enabled !== this.enabled) {
+      if (this.owner !== this.leader.id) {
+        this.planner.clear()
+        this.jobs.notice = undefined
+        this.announced.clear()
+      }
       this.inbox.close()
       this.inbox = new WeChatInbox(this.adapter)
       this.owner = this.leader.id
@@ -73,13 +92,21 @@ export class Team {
     this.sync()
     if (this.enabled) void this.inbox.poll()
     const unread = this.inbox.messages.find(m => m.id === this.inbox.unread)
+    const plan = this.planner.view
+    const ready = plan?.steps ? { id: 'plan-' + plan.id, text: plan.warning ? '需要你在团队任务里手动分工。'
+      : '已拟好 ' + plan.steps.length + ' 步分工，请在团队任务里核对。' } : undefined
+    const wechat = unread && { id: unread.id, text: '微信有新消息，' + unread.from + '发来的。' }
+    const waiting = this.jobs.all.find(j => j.status === 'waiting')
+    const prompt = waiting && { id: waiting.id + '-' + waiting.updated, text: waiting.name + '需要你在团队任务里操作。' }
+    const notice = [wechat, prompt, ready, this.jobs.notice].find(item => item && !this.announced.has(item.id))
     return {
       owner: this.owner, leader: this.leader.name, speaker: this.speaker?.name, wakeWord: this.wakeWord,
       members: this.members.map(({ id, name, kind }) => ({ id, name, kind })),
       jobs: this.jobs.view(), wechat: this.enabled,
+      plan, background: !!this.leader.team?.background,
       connection: this.enabled ? this.inbox.connection : undefined,
       inbox: this.inbox.messages.map(({ id, from }) => ({ id, from })),
-      notice: unread && !this.speaker ? { id: unread.id, text: '微信有新消息，' + unread.from + '发来的。' } : undefined,
+      notice: this.speaker ? undefined : notice ?? wechat,
       error: this.workspace.error || undefined,
     }
   }
@@ -126,7 +153,19 @@ export class Team {
 
   private async assign(member: Member, input: string, id: string, route: Selection) {
     const msg = member.kind === 'wechat' ? this.inbox.messages.find(m => m.id === this.target) : undefined
-    const reply = await this.jobs.start(member, input, id, route, msg)
+    const note = member.kind !== 'wechat' && input.match(/^(?:请)?记住[：:，,\s]*(.+)$/s)?.[1].trim()
+    let reply: string
+    if (note) {
+      const notes = [member.notes, note].filter(Boolean).join('\n')
+      if (member.notes?.split('\n').includes(note)) reply = '这条已经记过了。'
+      else if (notes.length > MAX_NOTES) reply = '专属记忆已满，请在管理团队里整理。'
+      else {
+        try {
+          await this.workspace.command({ action: 'save-member', ...member, notes })
+          reply = '我记住了，可以在管理团队里修改。'
+        } catch { reply = '暂时无法保存，请等手头任务结束后再试。' }
+      }
+    } else reply = await this.jobs.start(member, input, id, route, msg)
     this.talking = this.target = undefined
     this.choosing = false
     return this.answer(reply, member)
@@ -135,7 +174,7 @@ export class Team {
   async handle(text: string, id: string, route: Selection, continuous?: string): Promise<LocalAnswer | undefined> {
     this.sync()
     const key = spokenKey(text)
-    if (id && (this.recent.has(id) || this.jobs.all.some(j => j.id === id))) return this.answer('这条消息已经处理过了。')
+    if (id && (this.recent.has(id) || this.jobs.all.some(j => j.id === id || j.plan?.id === id))) return this.answer('这条消息已经处理过了。')
     const reply = await this.route(text, key, id || randomUUID(), route, continuous)
     if (reply && id) {
       this.recent.add(id)
@@ -166,6 +205,22 @@ export class Team {
       return this.answer(this.members.map(m => m.name + '负责' + (m.kind === 'custom' ? m.duty.slice(0, 30) : specialties[m.kind].label)).join('。')
         || '还没有子代理，可以在设置里添加。')
     }
+    if (/^(?:查看|查询|汇报|看看)?(?:团队|协作|分工)(?:任务)?(?:的)?(?:进度|进展|状态|怎么样了|到哪了)(?:如何|怎么样了?)?$/.test(key)) {
+      const draft = this.planner.view
+      if (draft) return this.answer(draft.warning ?? (draft.steps ? '分工已拟好，正在等你确认，还没执行。' : '正在拆分任务。'))
+      const plan = this.jobs.all.find(j => j.plan && pending(j.status))?.plan ?? this.jobs.all.find(j => j.plan)?.plan
+      if (plan) return this.answer(describePlan(this.jobs.all.filter(j => j.plan?.id === plan.id)))
+      return this.answer(this.jobs.all.slice(0, 4).map(describeJob).join('') || '还没有协作任务。')
+    }
+    const plan = text.trim().match(/^(?:请|帮我|请帮我)?(?:团队协作|团队分工|让团队协作|安排团队协作|让团队一起|分工完成|\/plan\b)[：:，,\s]*([\s\S]*)$/i)
+    const goal = plan?.[1].trim() ?? text.trim()
+    const steps = namedSteps(goal, this.members)
+    if (plan || steps) {
+      this.talking = this.target = undefined
+      this.choosing = false
+      this.jobs.notice = undefined
+      return this.answer(await this.planner.propose(goal, id, route, steps))
+    }
     if (/^(?:请|帮我)?(?:连接微信|微信(?:连上了?吗|连接了吗|连接状态|连着吗|连接得怎么样了?|有没有新?消息|有多少条?未读消息))(?:呢|啊)?$/.test(key)) {
       if (this.enabled) void this.inbox.poll()
       return this.answer(this.enabled ? this.inbox.connection : '请在团队任务里点击连接微信。', this.speaker)
@@ -182,10 +237,12 @@ export class Team {
         : /微信|回复|发出去|发送|回了吗/.test(key) ? j.kind === 'wechat' : true)
       if (cancel) {
         const canCancel = matches.filter(j => pending(j.status) && j.status !== 'sending')
-        if (canCancel.length !== 1) return this.answer(canCancel.length ? '请说出要取消任务的子代理名字。' : '没有可取消的任务。')
+        if (canCancel.length !== 1) return this.answer(canCancel.length ? '有多项任务，请在团队任务里选择要取消的步骤。' : '没有可取消的任务。')
         this.jobs.cancel(canCancel[0])
         return this.answer('已取消' + canCancel[0].name + '的任务，已执行的操作不会撤销。')
       }
+      const rank = (s: JobStatus) => s === 'queued' ? 1 : pending(s) ? 0 : 2
+      matches.sort((a, b) => rank(a.status) - rank(b.status) || b.updated - a.updated)
       const jobs = member || /微信|回复|发出去|发送|回了吗/.test(key) ? matches.slice(0, 1) :
         matches.filter((j, i) => matches.findIndex(x => x.memberId === j.memberId) === i).slice(0, 5)
       return this.answer(jobs.map(describeJob).join('') || '没有查到相关任务。', this.speaker)
@@ -241,13 +298,16 @@ export class Team {
           return sendJson(res, 412, { error: '主代理已切换，请刷新。' })
         if (!write) return sendJson(res, 200, this.view())
         this.sync()
+        if (body?.action === 'start-plan' || body?.action === 'discard-plan')
+          return sendJson(res, 200, await this.planner.action(body))
         if (body?.action === 'announce') {
           const notice = this.view().notice
-          if (!notice || body.id !== notice.id || notice.id === this.announced
+          if (!notice || body.id !== notice.id || this.announced.has(notice.id)
             || (this.wakeWord && (!body.session || body.session !== this.awakeSession))) return sendJson(res, 200, {})
           const audio = await announce(notice.text, body)
           if (this.view().notice?.id !== notice.id) return sendJson(res, 200, {})
-          this.announced = notice.id
+          this.announced.add(notice.id)
+          if (this.announced.size > 100) this.announced.delete(this.announced.values().next().value!)
           return sendJson(res, 200, { audio })
         }
         if (body?.action === 'read' && typeof body.id === 'string') return sendJson(res, 200, { text: this.read(body.id).reply })
@@ -259,5 +319,10 @@ export class Team {
     }
   }
 
-  dispose() { this.inbox.close(); this.jobs.dispose() }
+  dispose() {
+    clearInterval(this.background)
+    this.planner.clear()
+    this.inbox.close()
+    this.jobs.dispose()
+  }
 }

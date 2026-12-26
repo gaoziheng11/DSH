@@ -10,6 +10,7 @@ import { join, dirname, resolve } from 'node:path'
 import { chromium } from 'playwright-core'
 
 const temp = await mkdtemp(join(tmpdir(), 'dsh-workspace-ui-'))
+const screenshots = resolve('dist', 'ui-preview')
 const prior = process.env.DSH_VOICE_PET_AGENT_PATH
 process.env.DSH_VOICE_PET_AGENT_PATH = join(temp, 'agent.json')
 process.env.DSH_VOICE_PET_DATA_ROOT = join(temp, 'workspace')
@@ -31,8 +32,13 @@ const mockWeChat = async request => {
 }
 const host = createVoiceRoutes({
     listProviders: () => [{ id: 'local-test' }], listModels: async () => [{ id: 'test' }],
-    async *stream() {
-      yield { type: 'text-delta', text: '可以，明天下午三点见。' }
+    async *stream({system}) {
+      const text = system.includes('任务规划员') ? JSON.stringify({ steps: [
+        { member: '小研', input: '梳理实验记录，按样品整理缺陷深度和检测误差。', after: [] },
+        { member: '小文', input: '根据实验要点撰写组会汇报，列出结论和下一步建议。', after: [1] },
+      ] }) : system.startsWith('你是子代理小研') ? '实验记录概要' : system.startsWith('你是子代理小文') ? '组会报告摘要' : '可以，明天下午三点见。'
+      if (text === '组会报告摘要') assert.match(system, /实验记录概要/)
+      yield { type: 'text-delta', text }
       yield { type: 'finish', reason: { kind: 'completed' } }
     },
 }, () => undefined, undefined, {}, mockWeChat)
@@ -83,10 +89,11 @@ try {
   await page.getByText('暂无会话记忆。', { exact: true }).waitFor()
   await page.getByLabel('切换智能体').selectOption({ label: '科研助手' })
   await page.getByLabel('记忆内容').waitFor()
-  await mkdir('outputs', { recursive: true })
-  await page.screenshot({ path: 'outputs/agent-workspace-desktop.png', fullPage: true })
+  await mkdir(screenshots, { recursive: true })
+  const capture = file => page.screenshot({ path: join(screenshots, file + '.png'), fullPage: true })
+  await capture('agent-workspace-desktop')
   await page.setViewportSize({ width: 560, height: 900 })
-  await page.screenshot({ path: 'outputs/agent-workspace-mobile.png', fullPage: true })
+  await capture('agent-workspace-mobile')
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 2), false, 'Workspace must not overflow narrow layouts')
   await page.setViewportSize({ width: 1120, height: 860 })
   const button = name => page.getByRole('button', { name, exact: true })
@@ -100,8 +107,20 @@ try {
   await page.getByLabel('工作类型').selectOption('code')
   await button('添加子代理').click()
   await button('小码 · 编程与验证').waitFor()
-  await page.screenshot({ path: 'outputs/team-settings.png' })
+  for (const [name, kind] of [['小文', 'writing'], ['小研', 'custom']]) {
+    await page.getByLabel('子代理名字').fill(name)
+    await page.getByLabel('工作类型').selectOption(kind)
+    await page.getByLabel('工作职责').fill(name === '小研' ? '分析实验数据，标明不确定性。' : '撰写组会报告和总结。')
+    await page.getByLabel('专属记忆').fill('按样品编号分组。')
+    await button('添加子代理').click()
+    await page.getByText('已保存，可以说“让' + name + '过来”。').waitFor()
+  }
+  await button('小研 · 自定义工作').click()
+  assert.equal(await page.getByLabel('专属记忆').inputValue(), '按样品编号分组。')
+  await capture('team-settings')
   await button('关闭').click()
+  await page.getByText('今天想一起做点什么？').waitFor()
+  await capture('home')
   await button('团队任务').click()
   assert.equal(await page.getByText('手动转入微信消息').count(), 0)
   await button('连接微信').click()
@@ -109,7 +128,7 @@ try {
   inbox = [{ channel: 'ocr', window: 'fixture', from: '测试同事', avatar: 'blue', badge: '2', preview: '明天下午三点开会，可以吗？' }]
   await page.getByText('微信有新消息，测试同事发来的。').waitFor()
   await button('选择并查看 · 测试同事').waitFor()
-  await page.screenshot({ path: 'outputs/wechat-connected.png' })
+  await capture('wechat-connected')
   await button('收起团队').click()
   const ask = async (q, answer) => {
     await page.getByLabel('输入消息').fill(q)
@@ -123,10 +142,10 @@ try {
   await button('1 项待确认').click()
   await button('确认发送给 测试同事').waitFor()
   await page.getByText('可以，明天下午三点见。', { exact: true }).waitFor()
-  await page.screenshot({ path: 'outputs/team-chat.png' })
+  await capture('team-chat')
   await page.setViewportSize({ width: 440, height: 820 })
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 2), false, 'Team overflow')
-  await page.screenshot({ path: 'outputs/team-narrow.png' })
+  await capture('team-narrow')
   assert.equal(sent.length, 0)
   await button('确认发送给 测试同事').click()
   await page.getByText('已提交给微信', { exact: true }).waitFor()
@@ -136,9 +155,35 @@ try {
   await button('断开微信').click()
   await button('连接微信').waitFor()
   assert.equal(await page.getByText('选择并查看 · 测试同事').count(), 0)
+  await button('收起团队').click()
+  await page.setViewportSize({ width: 1180, height: 900 })
+  await button('团队协作').click()
+  await page.getByLabel('输入消息').fill('整理红外热成像实验记录，准备组会汇报')
+  await button('生成分工').click()
+  await button('确认执行 2 步').waitFor()
+  await page.getByLabel('第 2 步任务').fill('按样品分组撰写组会报告，列出结论和下一步建议。')
+  await button('＋ 添加步骤').click()
+  await button('移除第 3 步').click()
+  await capture('plan')
+  await button('收起团队').click()
+  await button('1 项待确认').click()
+  assert.match(await page.getByLabel('第 2 步任务').inputValue(), /按样品分组/)
+  await button('确认执行 2 步').click()
+  await page.getByText('完成 2 / 2 步').waitFor()
+  await button('查看结果').last().click()
+  await page.getByText('组会报告摘要').waitFor()
+  await ask('团队进度', '已完成 2 步')
+  await page.emulateMedia({ colorScheme: 'dark' })
+  await capture('done-dark')
+  for (const width of [900, 700, 440, 360, 320]) {
+    await page.setViewportSize({ width, height: 700 })
+    const overflow = await page.locator('.dvp-shell, .dvp-chat, .dvp-team, .dvp-team-body, .dvp-composer-area').evaluateAll(nodes =>
+      nodes.filter(n => n.scrollWidth > n.clientWidth + 2).map(n => n.className))
+    assert.deepEqual(overflow, [], 'Overflow at ' + width + 'px: ' + overflow.join(','))
+  }
   assert.deepEqual(errors, [])
   assert.equal(await page.getByRole('alert').count(), 0)
-  console.log('Browser UI passed: profiles, knowledge, memory, isolation, simulated WeChat connection, handoff, confirmation, disconnect and narrow layout. Screenshots in outputs/.')
+  console.log('Browser UI passed: profiles, knowledge, isolated notes, simulated WeChat, plan editing, handoff, review, result, dark and narrow layouts. Screenshots in dist/ui-preview/.')
 } finally {
   await browser?.close(); host.dispose(); server.closeAllConnections(); await new Promise((resolve) => server.close(resolve))
   await rm(probe, { force: true })

@@ -1,8 +1,11 @@
 import React, { useState } from 'react'
-import { specialties, type Member, type Specialty } from '../shared/team'
+import { MAX_NOTES, specialties, type Member, type Specialty } from '../shared/team'
 import type { WorkspaceView } from '../shared/workspace'
 
 type FormMember = Omit<Member, 'id'> & { id?: string }
+const suggestions: Partial<Record<Specialty, string>> = {
+  wechat: '小微', web: '小搜', code: '小码', writing: '小文', slides: '小美', custom: '小研',
+}
 function newMember(index: number): FormMember {
   return { name: '', kind: 'wechat', duty: specialties.wechat.duty, persona: '',
     localVoice: [61, 45, 75, 50, 66][index % 5], cloudVoice: index % 2 ? 'stella' : 'tide' }
@@ -15,6 +18,7 @@ export function TeamEditor({ agent, disabled, act }: {
   const { members, wakeWord, wechat } = agent.team ?? { members: [], wakeWord: '', wechat: false }
   const [word, setWord] = useState(wakeWord)
   const [listen, setListen] = useState(wechat)
+  const [background, setBackground] = useState(!!agent.team?.background)
   const [draft, setDraft] = useState<FormMember>(() => newMember(members.length))
   const [message, setMessage] = useState('')
   function change(patch: Partial<FormMember>) { setDraft({ ...draft, ...patch }); setMessage('') }
@@ -31,7 +35,7 @@ export function TeamEditor({ agent, disabled, act }: {
     <p>当前主代理是 <strong>{agent.name}</strong>。每个主代理有自己的团队。</p>
     <form onSubmit={e => {
       e.preventDefault()
-      void act({ action: 'team-settings', wakeWord: word, wechat: listen }).then(result => {
+      void act({ action: 'team-settings', wakeWord: word, wechat: listen, background: listen && background }).then(result => {
         if (result) setMessage('主代理设置已保存。')
       })
     }}>
@@ -40,7 +44,9 @@ export function TeamEditor({ agent, disabled, act }: {
       </label>
       <p className="dvp-muted">开启连续会话后，单独说出唤醒词开始聊天。说“先休息”回到待机。待机时仍会识别语音，云端识别会上传录音。</p>
       <label className="dvp-toggle"><input type="checkbox" checked={listen} disabled={disabled} onChange={e => setListen(e.target.checked)} />直连电脑版微信，提醒未读消息</label>
-      <p className="dvp-muted">保持桌宠面板和微信聊天列表展开。优先读取无障碍控件，必要时自动用 Windows 中文 OCR 识别窗口。在「团队任务」查看连接状态。</p>
+      {listen && <label className="dvp-toggle"><input type="checkbox" checked={background} disabled={disabled}
+        onChange={e => setBackground(e.target.checked)} />关闭桌宠面板后继续检查未读消息</label>}
+      <p className="dvp-muted">保持 DSH 运行、微信聊天列表展开。后台检查默认关闭，开启后在本机读取未读预览，回到面板可查看。断开微信会同时关闭后台检查。</p>
       <p className="dvp-muted">连续会话中先提醒来信人，问“说了什么”才读预览。云端播报会收到朗读内容，智能拟稿会将来信交给所选模型。发送前需要点击确认。</p>
       <button type="submit" disabled={disabled}>保存主代理设置</button>
     </form>
@@ -53,6 +59,16 @@ export function TeamEditor({ agent, disabled, act }: {
     </div>
     {message && <p className="dvp-muted" role="status">{message}</p>}
     <form onSubmit={e => { e.preventDefault(); void saveMember() }}>
+      {!draft.id && !draft.name && <div>
+        <p className="dvp-muted">选一个模板填入名字和职责，修改后点「添加子代理」。微信回复单独派工，其他成员可以参与团队协作。</p>
+        <div className="dvp-small-actions">
+          {(Object.keys(suggestions) as Specialty[]).filter(kind => !members.some(m => m.name === suggestions[kind])).map(kind =>
+            <button type="button" key={kind} disabled={disabled} onClick={() => change({ name: suggestions[kind], kind,
+              duty: specialties[kind].duty || '整理实验记录，对照原始数据核验结论并标出不确定项。' })}>
+              {kind === 'custom' ? '科研辅助' : specialties[kind].label}
+            </button>)}
+        </div>
+      </div>}
       <div className="dvp-field-grid">
         <label>子代理名字<input value={draft.name} required maxLength={24} disabled={disabled} placeholder="如 小微" onChange={e => change({ name: e.target.value })} /></label>
         <label>工作类型<select disabled={disabled} value={draft.kind} onChange={e => {
@@ -64,6 +80,17 @@ export function TeamEditor({ agent, disabled, act }: {
         placeholder="平时负责什么，要交付什么，怎么验证" onChange={e => change({ duty: e.target.value })} /></label>
       <label className="dvp-field">子代理人格<textarea rows={2} value={draft.persona} maxLength={1800} disabled={disabled}
         placeholder="称呼、性格、回复风格" onChange={e => change({ persona: e.target.value })} /></label>
+      {draft.kind !== 'wechat' && <div className="dvp-notes">
+        <label className="dvp-field">专属记忆<textarea rows={3} maxLength={MAX_NOTES} value={draft.notes ?? ''} disabled={disabled}
+          placeholder="例如，交付报告时附上原始数据路径，日期使用年、月、日。" onChange={e => change({ notes: e.target.value })} /></label>
+        <div className="dvp-team-line">
+          <span className="dvp-muted">仅提供给这位成员的工作模型。也可说“让{draft.name || '小文'}记住…”</span>
+          <small>{draft.notes?.length ?? 0} / {MAX_NOTES}</small>
+          <button type="button" disabled={disabled || !draft.notes} onClick={() => change({ notes: '' })}>清空笔记</button>
+        </div>
+        <label className="dvp-toggle"><input type="checkbox" disabled={disabled} checked={draft.recallLast !== false}
+          onChange={e => change({ recallLast: e.target.checked })} />单独派工时参考同一目录内上次的结果</label>
+      </div>}
       <div className="dvp-field-grid">
         <label>本机音色<select disabled={disabled} value={draft.localVoice} onChange={e => change({ localVoice: Number(e.target.value) })}>
           {Array.from({ length: 100 }, (_, index) => index + 3).map(n => <option value={n} key={n}>{n >= 58 ? '中文男声 ' : '中文女声 '}{n}</option>)}

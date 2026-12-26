@@ -324,10 +324,12 @@ export class NativeWork {
 
   // An independent DSH session per assignment, outside the foreground project index.
   async delegate(turnId: string, input: string, persona: string, references: string, route: Selection,
-    signal: AbortSignal, interactions: Interactions, send: Run['send']) {
+    signal: AbortSignal, interactions: Interactions, send: Run['send'], expectedCwd?: string) {
     const agents = this.services()
     if (!agents || this.disposed) throw new Error('原生 Agent 不可用。')
     const project = await this.project()
+    if (expectedCwd && (project?.cwd ?? this.defaultCwd) !== expectedCwd)
+      throw new Error('工作目录已切换，请重新安排任务。')
     if (!project) await mkdir(this.defaultCwd, { recursive: true })
     const row: Row = { owner: this.workspace.activeId, id: turnId, title: '子代理任务',
       cwd: await workRoot(project?.cwd ?? this.defaultCwd), session: randomUUID(), started: false }

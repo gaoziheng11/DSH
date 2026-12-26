@@ -1,5 +1,12 @@
 # 开发手册
 
+## 0.16.0 协作分工和团队面板
+
+- `team-planner.ts` 将点名指令或模型建议转为可编辑步骤。用户确认后再次校验主代理、成员、工作目录和前序编号。微信与一般工具任务分开处理。
+- `team-jobs.ts` 保存任务回执后调度独立会话，按显式依赖交接有限的结果。重启后排队中的步骤与运行中的步骤一起标记为中断，不自动重试。
+- `TeamEditor.tsx` 管理成员专属记忆与按需启用的宿主微信轮询。`PlanEditor.tsx` 编辑待确认分工。`TeamBar.tsx` 按组显示结果和授权请求。
+- 在 Windows 执行 `npm run check` 和 `npm run smoke:ui`。模拟窗口截图保存在 `dist/ui-preview/`。打包后再执行 `npm run smoke:package`，检查归档和模拟微信桥接。
+
 ## 0.15.1 微信紧凑布局
 
 根据未读标记中心与导航栏之间的距离区分 36 和 44 像素头像，随 DPI 缩放。紧凑模式下将联系人和预览的左边界前移，避免首字被裁切。离线测试新增小红点与数字角标两种紧凑布局。
@@ -247,7 +254,7 @@ npm run setup:models
 npm run check
 npm pack
 $dshCli = 'F:\DeepseekHarnessWindows\resources\runtime\cli\bin\dsh.cmd'
-$pluginPackage = (Resolve-Path -LiteralPath '.\dsh-voice-pet-0.15.1.tgz').Path
+$pluginPackage = (Resolve-Path -LiteralPath '.\dsh-voice-pet-0.16.0.tgz').Path
 & $dshCli plugin --profile desktop add $pluginPackage --ignore-scripts
 ~~~
 

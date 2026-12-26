@@ -17,6 +17,8 @@ export interface Member {
   kind: Specialty
   duty: string
   persona: string
+  notes?: string
+  recallLast?: boolean
   localVoice: number
   cloudVoice: CloudVoice
 }
@@ -24,16 +26,36 @@ export interface TeamConfig {
   members: Member[]
   wakeWord: string
   wechat: boolean
+  background?: boolean
+}
+
+export const MAX_STEPS = 6
+export const MAX_NOTES = 2400
+export interface PlanStep {
+  memberId: string
+  input: string
+  /** One-based indices of earlier steps whose output this member may read. */
+  after: number[]
+}
+export interface PlanView {
+  id: string
+  goal: string
+  cwd: string
+  model: string
+  members: string[]
+  steps?: PlanStep[]
+  warning?: string
 }
 
 export const statusLabels = {
+  queued: '排队中', blocked: '前序未完成',
   running: '执行中', waiting: '等待操作', review: '草稿待确认', sending: '正在提交微信',
   submitted: '已提交给微信', done: '已返回结果', failed: '未完成', cancelled: '已取消', interrupted: '已中断',
   uncertain: '发送状态待核实',
 }
 export type JobStatus = keyof typeof statusLabels
 export function pending(status: JobStatus) {
-  return ['running', 'waiting', 'review', 'sending'].includes(status)
+  return ['queued', 'running', 'waiting', 'review', 'sending'].includes(status)
 }
 export interface Job {
   id: string
@@ -45,6 +67,8 @@ export interface Job {
   step: string
   created: number
   updated: number
+  plan?: { id: string; index: number; total: number; after: number[] }
+  project?: string
   result?: string
 }
 export interface Incoming {
@@ -53,7 +77,7 @@ export interface Incoming {
   text: string
   channel: 'uia' | 'ocr'
 }
-export interface JobView extends Omit<Job, 'result'> {
+export interface JobView extends Omit<Job, 'result' | 'project'> {
   requests?: Interaction[]
   review?: { from: string; original: string; draft: string; nonce: string }
 }
@@ -63,6 +87,8 @@ export interface TeamView {
   speaker?: string
   members: Pick<Member, 'id' | 'name' | 'kind'>[]
   jobs: JobView[]
+  plan?: PlanView
+  background?: boolean
   wakeWord: string
   wechat: boolean
   connection?: string
