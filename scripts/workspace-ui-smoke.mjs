@@ -37,6 +37,14 @@ const mockWeChat = async request => {
   inbox = []
   return { submitted: true }
 }
+const secrets = new Map()
+const credentials = {
+  async describe(ref) { return { configured: secrets.has(ref), writable: true } },
+  async resolve(ref) { return secrets.has(ref) ? { value: secrets.get(ref) } : undefined },
+  async set(ref, value) { secrets.set(ref, value) },
+  async unset(ref) { secrets.delete(ref) },
+}
+const scan = Promise.withResolvers()
 const host = createVoiceRoutes({
     listProviders: () => [{ id: 'local-test' }], listModels: async () => [{ id: 'test' }],
     async *stream({system}) {
@@ -48,9 +56,13 @@ const host = createVoiceRoutes({
       yield { type: 'text-delta', text }
       yield { type: 'finish', reason: { kind: 'completed' } }
     },
-}, () => undefined, undefined, {}, mockWeChat, {
+}, () => credentials, undefined, {}, mockWeChat, {
   listen(fn) { fn('ready'); return () => {} },
   async notifications(action) { return { access: 'allowed', rows: action === 'scan' ? notify : [] } },
+}, {
+  async qr() { return { qrcode: 'fake', qrcode_img_content: 'https://liteapp.weixin.qq.com/simulated' } },
+  async status() { await scan.promise; return { status: 'confirmed', ilink_bot_id: 'test', ilink_user_id: 'dummy1234', bot_token: 'fake' } },
+  async poll(_, __, ___, signal) { await once(signal, 'abort'); return {} },
 })
 const routes = new Map(host.routes.map(r => [r.path, r.handler]))
 const server = createServer((req, res) => {
@@ -132,6 +144,28 @@ try {
   await page.getByText('今天想一起做点什么？').waitFor()
   await capture('home')
   await button('团队任务').click()
+  await button('机器人设置').click()
+  await button('获取二维码').click()
+  const qr = page.getByAltText('微信机器人配对二维码')
+  await qr.waitFor()
+  assert.match(await qr.getAttribute('src'), /^data:image\//)
+  await capture('bot-pair')
+  await page.setViewportSize({ width: 320, height: 720 })
+  assert.ok(await page.locator('.dvp-vtab-content').evaluate(el => el.scrollWidth <= el.clientWidth + 1))
+  await capture('bot-narrow')
+  await page.setViewportSize({ width: 1120, height: 860 })
+  scan.resolve()
+  await button('确认连接').click()
+  const remote = page.getByLabel('允许远程派工')
+  await remote.waitFor()
+  assert.equal(await remote.isChecked(), false)
+  await remote.click()
+  await page.waitForSelector('.dvp-bot-toggle input:checked:enabled')
+  await capture('bot-connected')
+  await button('断开并清除本机绑定').click()
+  await button('获取二维码').waitFor()
+  assert.equal(secrets.size, 0)
+  await button('关闭').click()
   assert.equal(await page.getByText('手动转入微信消息').count(), 0)
   await button('连接微信').click()
   await page.getByText(/本机窗口识别 · 0 个未读会话/).waitFor()

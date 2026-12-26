@@ -61,6 +61,7 @@ export function pending(status: JobStatus) {
 }
 export interface Job {
   id: string
+  botBinding?: string
   memberId: string
   name: string
   kind: Specialty

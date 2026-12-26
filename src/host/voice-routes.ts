@@ -5,6 +5,9 @@ import { Team } from './team'
 import type { WeChatAdapter } from './wechat'
 import type { TrayServices } from './wechat-tray'
 import { TEAM_PATH } from '../shared/team'
+import { WeixinBot } from './weixin-bot'
+import { BOT_PATH } from '../shared/weixin-bot'
+import type { BotApi } from './ilink'
 import { createWorkspaceRoutes } from './workspace-routes'
 import { StreamingSpeech, writeEvent } from './streaming-output'
 import { createStreamingAsrRoutes } from './streaming-asr-routes'
@@ -30,7 +33,7 @@ const failure = {
   tts: '回复已生成，本机语音合成失败。可以查看文字回复。',
 }
 
-export function createVoiceRoutes(llm: LlmService, credentials: () => CredentialStore | undefined, services: () => Agents | undefined = () => undefined, runtime: Runtime = {}, wechat?: WeChatAdapter, tray?: TrayServices) {
+export function createVoiceRoutes(llm: LlmService, credentials: () => CredentialStore | undefined, services: () => Agents | undefined = () => undefined, runtime: Runtime = {}, wechat?: WeChatAdapter, tray?: TrayServices, botApi?: BotApi) {
   const acceleration = new SpeechCuda()
   const speech = new SpeechProcess(acceleration)
   const recognizer = new SpeechProcess(acceleration)
@@ -56,6 +59,7 @@ export function createVoiceRoutes(llm: LlmService, credentials: () => Credential
   }
   workspace.connectLlm(complete)
   const team = new Team(workspace, work, complete, wechat, tray)
+  const bot = new WeixinBot(workspace, team.jobs, complete, credentials, botApi)
   let announcing: AbortController | undefined
   const agent = createAgent(llm, workspace)
   const lifecycle = new AbortController()
@@ -63,7 +67,7 @@ export function createVoiceRoutes(llm: LlmService, credentials: () => Credential
   let busy = false
   let settingAgent = false
   const management = createWorkspaceRoutes(workspace, () => work.busy() || busy || settingAgent || recognizing || online.active(),
-    (value) => { settingAgent = value; cachedDraft = undefined; if (!value) team.sync() })
+    (value) => { settingAgent = value; cachedDraft = undefined; if (!value) { team.sync(); bot.sync() } })
 
   const teamRoute = team.routeHandler(async (text, data) => {
     if (busy || settingAgent || announcing || !isLocalVoice(data.localVoice) || !isCloudVoice(data.cloudVoice))
@@ -626,6 +630,7 @@ export function createVoiceRoutes(llm: LlmService, credentials: () => Credential
   return {
     routes: [
       { path: TEAM_PATH, handler: teamRoute },
+      { path: BOT_PATH, handler: bot.route },
       { path: WORK_PATH, handler: work.route(() => busy || settingAgent) },
       { path: REVEAL_PATH, handler: createRevealRoute(workspace, work) },
       { path: ACCELERATION_PATH, handler: accelerationStatus },
@@ -642,6 +647,7 @@ export function createVoiceRoutes(llm: LlmService, credentials: () => Credential
     ],
     dispose() {
       lifecycle.abort()
+      bot.dispose()
       team.dispose()
       speech.stop()
       recognizer.stop()

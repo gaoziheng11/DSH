@@ -4,7 +4,15 @@
 
 仓库在 <https://github.com/xixizeze/DSH>，npm 包是 [`dsh-voice-pet`](https://www.npmjs.com/package/dsh-voice-pet)。
 
-## 主代理、协作分工和微信直连（本地版 0.17.0）
+## 从手机微信和 Agent 对话（本地版 0.18.0）
+
+在「设置 → 微信机器人」点「获取二维码」，用手机微信扫码，在手机和 DSH 里分别确认。给机器人发“帮助”或“团队都有谁”即可开始。只需保持电脑联网且 DSH 运行，可以关闭桌宠面板和电脑版微信。
+
+默认只和扫码者聊天。需要在手机上调度工作时，在电脑勾选「允许远程派工」。发“让小文过来”，再发“帮我写明天的汇报提纲”。接单后可以继续和主代理聊天，发“团队进度”或“小文结果”跟进。也可以发“执行：列一份检查清单”交给主代理。部分工具能直接操作当前工作区，需批准的操作仍在电脑处理。
+
+机器人通过微信 iLink 处理发给它的私聊，无法查看你的好友会话或群聊。聊天会使用所选模型，任务结果会传回微信。详见[配对、权限和常用指令](docs/team.md)。
+
+## 主代理、协作分工和电脑版微信
 
 打开「管理团队」为当前主代理添加子代理，设置名字、工作职责、人格和音色。说“让小微过来”，听到它应答后直接交代任务。接单后自动回到主代理。随时可以问“回复得怎么样了”，或打开「团队任务」查看结果和处理授权。
 
@@ -21,7 +29,7 @@
 本地版请先完全退出 DSH，在安装包所在目录用桌面版 CLI 执行以下命令。首次安装需要下载依赖。已安装上一版本并且依赖齐全时可加 `--offline`。
 
 ~~~powershell
-$pluginPackage = (Resolve-Path -LiteralPath '.\dsh-voice-pet-0.17.0.tgz').Path
+$pluginPackage = (Resolve-Path -LiteralPath '.\dsh-voice-pet-0.18.0.tgz').Path
 dsh plugin --profile desktop add $pluginPackage --ignore-scripts
 ~~~
 
@@ -81,7 +89,7 @@ npm run smoke:ui
 npm pack
 ~~~
 
-`npm pack` 生成 `dsh-voice-pet-0.17.0.tgz`。本机语音模型只需下载一次，保存在 DSH 数据目录。
+`npm pack` 生成 `dsh-voice-pet-0.18.0.tgz`。本机语音模型只需下载一次，保存在 DSH 数据目录。
 
 - 第一次读 TypeScript，按 [tree.md](tree.md) 的顺序看源码；
 - 安装、录音排查和定位错误，按 [开发手册](docs/development.md) 操作；
@@ -91,8 +99,8 @@ npm pack
 
 ## 版本与变更
 
-本地版本 **0.17.0**。逐版改动见 [开发手册的更新记录](docs/development.md)。
+本地版本 **0.18.0**。逐版改动见 [开发手册的更新记录](docs/development.md)。
 
 ## 许可证
 
-[MIT](LICENSE)
+[MIT](LICENSE) · 客户端集成 qrcode-generator 2.0.4，版权归 Kazuhiko Arase 所有，见 [许可说明](assets/QRCODE-LICENSE)。

@@ -1,5 +1,12 @@
 # 开发手册
 
+## 0.18.0 微信机器人
+
+- `ilink.ts` 参考 [腾讯微信开源通道](https://github.com/Tencent/openclaw-weixin) 的 `@tencent-weixin/openclaw-weixin@2.4.10` 实现 iLink 扫码、配对码、收取更新和文本回复。DSH 独立运行，二维码由客户端内置的 qrcode-generator 在本机生成。
+- `weixin-bot.ts` 在宿主管理连接。确认后才保存绑定，用 DSH 凭据键 `DSH_VOICE_PET_ILINK_BOT` 保存登录信息、主代理、模型选择、权限、游标和最近 96 个消息标识。Base64url 仅用于编码。写入接收记录后再处理，收发限定为绑定者私聊。过期时停收。
+- `bot-dialog.ts` 单独保存六轮聊天，仅显式指令可派工。团队任务用随机绑定编号区分来源，工具审批留在桌面。原有电脑版微信功能独立保留。详细限制见[团队说明](team.md)。
+- `npm run smoke:team` 包含模拟 iLink、异常来源、重启去重、权限控制、待批准任务及回传测试。`npm run smoke:ui` 在隔离环境测试配对页和开关。`npm run smoke:package` 验证本地归档。真实服务仅验证匿名获取二维码和等待扫码状态，个人账号配对和真实消息需由使用者自行验证。
+
 ## 0.17.0 微信托盘提醒与后台核对
 
 - `src/host/wechat-tray.ts` 管理 Windows 通知的时间范围、去重、提醒和监听器生命周期。`windows/WeChatSignal.cs` 只接收微信的窗口闪烁信号。`windows/Notifications.cs` 使用 WinRT 通知侦听器，只有用户点击请求权限时才调用授权接口。三个后台选项默认关闭，断开微信时一并清除。
@@ -261,7 +268,7 @@ npm run setup:models
 npm run check
 npm pack
 $dshCli = 'F:\DeepseekHarnessWindows\resources\runtime\cli\bin\dsh.cmd'
-$pluginPackage = (Resolve-Path -LiteralPath '.\dsh-voice-pet-0.17.0.tgz').Path
+$pluginPackage = (Resolve-Path -LiteralPath '.\dsh-voice-pet-0.18.0.tgz').Path
 & $dshCli plugin --profile desktop add $pluginPackage --ignore-scripts
 ~~~
 
