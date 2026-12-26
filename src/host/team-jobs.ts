@@ -67,7 +67,12 @@ export class TeamJobs {
     for (const job of this.all) {
       if (job.status !== 'review') continue
       const live = this.running.get(job.id)
-      if (!live?.message || messages.some(m => m.id === live.message?.id)) continue
+      const source = live?.message
+      if (!source) continue
+      if (source.channel === 'notification') {
+        if (source.expires && source.expires > Date.now() && messages.some(m => m.id === source.id
+          || (m.channel !== 'notification' && m.from === source.from && m.text === source.text))) continue
+      } else if (messages.some(m => m.id === source.id)) continue
       this.running.delete(job.id)
       change(job, 'failed', '原未读预览已变化或连接中断，未发送。请重新选择会话')
       changed = true
@@ -103,6 +108,7 @@ export class TeamJobs {
     if (jobs.some(j => j.memberId === member.id && pending(j.status))) return '我还有任务待处理，请先查看进度或取消原任务。'
     if (message && [...this.running.values()].some(r => r.message?.id === message.id)) return '这条微信已经有人在处理了。'
     if (member.kind === 'wechat' && !message) return '请在团队任务里连接微信，选择要回复的未读会话。'
+    if (message?.expires && message.expires <= Date.now()) return '微信预览已过期，请重新选择。'
     const job: Job = { id: turnId, name: member.name, memberId: member.id, kind: member.kind, title: shortTitle(input, member),
       created: Date.now(), updated: Date.now(), status: 'running', step: message ? '正在准备回复' : '正在准备任务' }
     const live: Running = { controller: new AbortController(), interactions: new Interactions(), message }
@@ -207,13 +213,14 @@ export class TeamJobs {
           change(job, 'failed', '微信草稿为空或过长，请换一种说法')
           return
         }
-        if (live.message.channel === 'ocr' && (draft.length > 240
+        if (live.message.channel !== 'uia' && (draft.length > 240
             || /[\p{Cc}\p{Cf}\p{Cs}\u2028\u2029\u{10000}-\u{10FFFF}]/u.test(draft))) {
           change(job, 'failed', '窗口识别模式请用 240 字以内的单行文字，避免表情和特殊字符')
           return
         }
-        live.review = { nonce: randomUUID(), from, original: text, draft }
-        change(job, 'review', '请在团队面板确认，尚未发送')
+        const needsCheck = live.message.channel === 'notification'
+        live.review = { nonce: randomUUID(), from, original: text, draft, needsCheck }
+        change(job, 'review', needsCheck ? '请先在团队面板核对微信未读会话，尚未发送' : '请在团队面板确认，尚未发送')
         return
       }
 
@@ -294,6 +301,18 @@ export class TeamJobs {
     if (body.action === 'answer' && live?.interactions.answer(body)) return {}
     const card = live?.review
     if (!card || !live?.message || job.status !== 'review' || card.nonce !== body.nonce) throw new Error('请求已失效，请刷新。')
+    if (card.needsCheck || live.message.channel === 'notification') {
+      if (body.action !== 'verify') throw new Error('后台预览不能直接发送，请先核对微信会话。')
+      const message = await inbox.verify(live.message)
+      if (this.disposed || this.running.get(job.id) !== live || live.review !== card || job.status !== 'review'
+          || [...this.running.values()].some(r => r.message?.id === message.id))
+        throw new Error('任务已变化或该消息已有其他任务，请重新选择。')
+      live.message = message
+      live.review = { ...card, nonce: randomUUID(), needsCheck: false }
+      change(job, 'review', '已核对未读会话，请确认收件人和草稿，尚未发送')
+      await this.workspace.save()
+      return {}
+    }
     if (body.action !== 'send' || body.from !== card.from || body.draft !== card.draft)
       throw new Error('收件人或草稿不匹配，未发送。')
     live.review = undefined

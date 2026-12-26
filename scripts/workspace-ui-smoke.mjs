@@ -24,8 +24,15 @@ await build({ entryPoints: ['src/host/voice-routes.ts'], platform: 'node', forma
 const { createVoiceRoutes } = await import(pathToFileURL(probe).href)
 const sent = []
 let inbox = []
+let hidden = false, notify = [], restores = 0
 const mockWeChat = async request => {
-  if (request.action === 'scan') return { mode: 'ocr', window: 'fixture', version: '4.x（模拟）', rows: inbox }
+  if (request.action === 'restore') {
+    restores++
+    hidden = false
+    return { mode: 'ocr', window: 'fixture', background: request.background, rows: inbox }
+  }
+  if (request.action === 'scan') return hidden ? { error: '模拟托盘' } : { mode: 'ocr', window: 'fixture', version: '4.x（模拟）', rows: inbox }
+  assert.equal(request.action, 'send')
   sent.push(request)
   inbox = []
   return { submitted: true }
@@ -41,7 +48,10 @@ const host = createVoiceRoutes({
       yield { type: 'text-delta', text }
       yield { type: 'finish', reason: { kind: 'completed' } }
     },
-}, () => undefined, undefined, {}, mockWeChat)
+}, () => undefined, undefined, {}, mockWeChat, {
+  listen(fn) { fn('ready'); return () => {} },
+  async notifications(action) { return { access: 'allowed', rows: action === 'scan' ? notify : [] } },
+})
 const routes = new Map(host.routes.map(r => [r.path, r.handler]))
 const server = createServer((req, res) => {
   if (req.url === '/') { res.setHeader('Content-Type', 'text/html; charset=utf-8'); res.end('<!doctype html><html><meta charset="utf-8"><title>Agent workspace test</title><body style="margin:0;background:#f3f5f7"><div id="app" style="height:100vh"></div><script src="/test.js"></script></body></html>'); return }
@@ -152,6 +162,38 @@ try {
   assert.equal(sent.length, 1)
   assert.equal(sent[0].target.from, '测试同事')
   assert.equal(sent[0].text, '可以，明天下午三点见。')
+  await page.setViewportSize({ width: 1120, height: 860 })
+  hidden = true
+  await button('托盘提醒设置').click()
+  await page.getByLabel('启用托盘提醒').check()
+  await page.getByLabel('从 Windows 通知读取微信预览').check()
+  await page.getByLabel('关闭桌宠面板后继续检查未读消息').check()
+  await capture('tray-settings')
+  await button('保存主代理设置').click()
+  await page.getByText('主代理设置已保存。').waitFor()
+  await button('关闭').click()
+  await page.getByText('通知预览 · 已授权').waitFor()
+  const from = '模拟联系人', text = '十点来讨论方案'
+  notify = [{ id: '1', at: Date.now(), from, text }]
+  inbox = [{ channel: 'ocr', window: 'fixture', from, avatar: 'green', badge: '1', preview: text }]
+  await button('选择并查看 · 模拟联系人').waitFor({ timeout: 14000 })
+  await capture('wechat-tray')
+  await ask('谁发的', '是模拟联系人发来的')
+  await ask('说了什么', '十点来讨论方案')
+  await ask('让小微过来', '我是小微')
+  await ask('就回他，十点见', '发前请你确认')
+  await button('在后台核对微信会话').waitFor()
+  assert.equal(await button('确认发送给 模拟联系人').count(), 0)
+  assert.equal(restores, 0)
+  await capture('tray-draft')
+  await button('在后台核对微信会话').click()
+  await button('确认发送给 模拟联系人').waitFor()
+  assert.equal(sent.length, 1)
+  assert.equal(restores, 1)
+  await button('确认发送给 模拟联系人').click()
+  await page.getByText('已提交给微信', { exact: true }).nth(1).waitFor()
+  assert.equal(sent.length, 2)
+  assert.equal(sent[1].text, '十点见')
   await button('断开微信').click()
   await button('连接微信').waitFor()
   assert.equal(await page.getByText('选择并查看 · 测试同事').count(), 0)

@@ -19,6 +19,8 @@ export function TeamEditor({ agent, disabled, act }: {
   const [word, setWord] = useState(wakeWord)
   const [listen, setListen] = useState(wechat)
   const [background, setBackground] = useState(!!agent.team?.background)
+  const [tray, setTray] = useState(!!agent.team?.tray)
+  const [notifications, setNotifications] = useState(!!agent.team?.notifications)
   const [draft, setDraft] = useState<FormMember>(() => newMember(members.length))
   const [message, setMessage] = useState('')
   function change(patch: Partial<FormMember>) { setDraft({ ...draft, ...patch }); setMessage('') }
@@ -35,18 +37,34 @@ export function TeamEditor({ agent, disabled, act }: {
     <p>当前主代理是 <strong>{agent.name}</strong>。每个主代理有自己的团队。</p>
     <form onSubmit={e => {
       e.preventDefault()
-      void act({ action: 'team-settings', wakeWord: word, wechat: listen, background: listen && background }).then(result => {
-        if (result) setMessage('主代理设置已保存。')
+      void act({ action: 'team-settings', wakeWord: word, wechat: listen, background: listen && background,
+        tray: listen && tray, notifications: listen && tray && notifications }).then(result => {
+        if (result) {
+          setMessage('主代理设置已保存。')
+          setTray(!!result.agent.team?.tray)
+          setNotifications(!!result.agent.team?.notifications)
+          setBackground(!!result.agent.team?.background)
+        }
       })
     }}>
       <label className="dvp-field">连续会话唤醒词
         <input value={word} maxLength={20} onChange={e => setWord(e.target.value)} disabled={disabled} placeholder="留空直接聊天，例如填写“小白小白”" />
       </label>
       <p className="dvp-muted">开启连续会话后，单独说出唤醒词开始聊天。说“先休息”回到待机。待机时仍会识别语音，云端识别会上传录音。</p>
-      <label className="dvp-toggle"><input type="checkbox" checked={listen} disabled={disabled} onChange={e => setListen(e.target.checked)} />直连电脑版微信，提醒未读消息</label>
-      {listen && <label className="dvp-toggle"><input type="checkbox" checked={background} disabled={disabled}
-        onChange={e => setBackground(e.target.checked)} />关闭桌宠面板后继续检查未读消息</label>}
-      <p className="dvp-muted">保持 DSH 运行、微信聊天列表展开。后台检查默认关闭，开启后在本机读取未读预览，回到面板可查看。断开微信会同时关闭后台检查。</p>
+      <label className="dvp-toggle"><input type="checkbox" checked={listen} disabled={disabled} onChange={e => setListen(e.target.checked)} />连接电脑版微信，提醒未读消息</label>
+      {listen && <div className="dvp-tray-settings">
+        <label className="dvp-toggle"><input type="checkbox" checked={tray} disabled={disabled}
+          onChange={e => setTray(e.target.checked)} />启用托盘提醒</label>
+        <p className="dvp-muted">最小化时尝试读取微信会话控件。收进托盘时可监听微信闪烁，只有闪烁时无法判断发件人。轮询不会弹出微信。</p>
+        {tray && <>
+          <label className="dvp-toggle"><input type="checkbox" checked={notifications} disabled={disabled}
+            onChange={e => setNotifications(e.target.checked)} />从 Windows 通知读取微信预览</label>
+          <p className="dvp-muted">Windows 通知权限覆盖所有应用。插件在本机筛选来源，只读取个人微信通知内容。若微信没有向通知中心提供预览，可在团队任务中点“放到后台查看”。</p>
+        </>}
+        <label className="dvp-toggle"><input type="checkbox" checked={background} disabled={disabled}
+          onChange={e => setBackground(e.target.checked)} />关闭桌宠面板后继续检查未读消息</label>
+        <p className="dvp-muted">需要 DSH 继续运行。面板关闭时不录音、不播报。断开微信会关闭上述选项。</p>
+      </div>}
       <p className="dvp-muted">连续会话中先提醒来信人，问“说了什么”才读预览。云端播报会收到朗读内容，智能拟稿会将来信交给所选模型。发送前需要点击确认。</p>
       <button type="submit" disabled={disabled}>保存主代理设置</button>
     </form>

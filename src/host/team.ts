@@ -6,6 +6,7 @@ import { MAX_NOTES, pending, specialties, spokenKey, type JobStatus, type Member
 import { describeJob, describePlan, TeamJobs } from './team-jobs'
 import { namedSteps, TeamPlanner } from './team-planner'
 import { WeChatInbox, type WeChatAdapter } from './wechat'
+import type { TrayServices } from './wechat-tray'
 
 interface LocalAnswer {
   reply: string
@@ -39,7 +40,7 @@ export class Team {
   private lastWeChat = 0
   private recent = new Set<string>()
 
-  constructor(private workspace: AgentWorkspace, work: NativeWork, complete: LlmComplete, private adapter?: WeChatAdapter) {
+  constructor(private workspace: AgentWorkspace, work: NativeWork, complete: LlmComplete, private adapter?: WeChatAdapter, private tray?: TrayServices) {
     this.inbox = new WeChatInbox(adapter)
     this.jobs = new TeamJobs(workspace, work, complete)
     this.planner = new TeamPlanner(workspace, work, complete, this.jobs)
@@ -60,16 +61,20 @@ export class Team {
   private get speaker() { return this.members.find(m => m.id === this.talking) }
   private get wakeWord() { return this.leader.team?.wakeWord ?? '' }
 
-  private sync() {
+  sync() {
     const enabled = !!this.leader.team?.wechat
-    if (this.owner !== this.leader.id || enabled !== this.enabled) {
+    const tray = enabled && !!this.leader.team?.tray
+    const notifications = tray && !!this.leader.team?.notifications
+    if (this.owner !== this.leader.id || enabled !== this.enabled || tray !== !!this.inbox.tray
+        || notifications !== !!this.inbox.tray?.enabled) {
       if (this.owner !== this.leader.id) {
         this.planner.clear()
         this.jobs.notice = undefined
         this.announced.clear()
       }
+      const lastWindow = enabled && this.owner === this.leader.id ? this.inbox.lastWindow : undefined
       this.inbox.close()
-      this.inbox = new WeChatInbox(this.adapter)
+      this.inbox = new WeChatInbox(this.adapter, { tray, notifications, lastWindow }, this.tray)
       this.owner = this.leader.id
       this.enabled = enabled
       this.reset()
@@ -95,7 +100,10 @@ export class Team {
     const plan = this.planner.view
     const ready = plan?.steps ? { id: 'plan-' + plan.id, text: plan.warning ? '需要你在团队任务里手动分工。'
       : '已拟好 ' + plan.steps.length + ' 步分工，请在团队任务里核对。' } : undefined
-    const wechat = unread && { id: unread.id, text: '微信有新消息，' + unread.from + '发来的。' }
+    const tray = this.inbox.tray
+    const hint = tray?.hint
+    const wechat = hint ? { id: hint, text: '微信可能有新消息，暂时看不到预览。' }
+      : unread ? { id: unread.id, text: '微信有新消息，' + unread.from + '发来的。' } : undefined
     const waiting = this.jobs.all.find(j => j.status === 'waiting')
     const prompt = waiting && { id: waiting.id + '-' + waiting.updated, text: waiting.name + '需要你在团队任务里操作。' }
     const notice = [wechat, prompt, ready, this.jobs.notice].find(item => item && !this.announced.has(item.id))
@@ -105,6 +113,8 @@ export class Team {
       jobs: this.jobs.view(), wechat: this.enabled,
       plan, background: !!this.leader.team?.background,
       connection: this.enabled ? this.inbox.connection : undefined,
+      tray: !!tray, notifications: !!tray?.enabled, signal: tray?.state, access: tray?.access, hint,
+      source: this.enabled ? this.inbox.mode : undefined,
       inbox: this.inbox.messages.map(({ id, from }) => ({ id, from })),
       notice: this.speaker ? undefined : notice ?? wechat,
       error: this.workspace.error || undefined,
@@ -149,6 +159,15 @@ export class Team {
     this.lastWeChat = Date.now()
     if (this.speaker?.kind === 'wechat') this.target = msg.id
     return this.answer(msg.from + '说，' + msg.text, this.speaker)
+  }
+
+  private async restore(background: boolean) {
+    if (!this.enabled) throw new Error('请先连接微信。')
+    const inbox = this.inbox
+    const status = await inbox.restore(background)
+    if (inbox !== this.inbox || this.owner !== this.workspace.activeId) throw new Error('主代理已切换，请重新选择。')
+    this.jobs.expireReviews(inbox.messages)
+    return status
   }
 
   private async assign(member: Member, input: string, id: string, route: Selection) {
@@ -222,8 +241,12 @@ export class Team {
       return this.answer(await this.planner.propose(goal, id, route, steps))
     }
     if (/^(?:请|帮我)?(?:连接微信|微信(?:连上了?吗|连接了吗|连接状态|连着吗|连接得怎么样了?|有没有新?消息|有多少条?未读消息))(?:呢|啊)?$/.test(key)) {
-      if (this.enabled) void this.inbox.poll()
+      if (this.enabled) await this.inbox.poll()
       return this.answer(this.enabled ? this.inbox.connection : '请在团队任务里点击连接微信。', this.speaker)
+    }
+    if (/^(?:请|帮我|请帮我)?(?:(?:展开|打开|还原)微信(?:核对|查看|消息)?|(?:把|将)?微信放(?:到|在)后台(?:监听|检查)?|(?:在)?后台(?:核对|查看|检查|打开)微信(?:消息)?)$/.test(key)) {
+      try { return this.answer(await this.restore(key.includes('后台')), this.speaker) }
+      catch (error) { return this.answer(error instanceof Error ? error.message : '微信窗口暂不可用。', this.speaker) }
     }
     if (/^(?:确认发送|发送吧?|发吧|直接发|发出去)$/.test(key) &&
       (this.enabled || this.speaker?.kind === 'wechat' || this.jobs.all.some(j => j.status === 'review')))
@@ -248,10 +271,24 @@ export class Team {
       return this.answer(jobs.map(describeJob).join('') || '没有查到相关任务。', this.speaker)
     }
 
-    if ((this.enabled || /微信/.test(key)) && (readMessage.test(key) || /^(?:微信|他|她|对方)?(?:刚才)?说了什么(?:呢|啊)?$/.test(key)))
-      return this.read(this.inbox.unread ?? this.inbox.current?.id ?? this.inbox.messages[0]?.id)
-    const sender = this.inbox.messages.find(m => spokenKey(m.from) && key === spokenKey(m.from) + '说了什么')
-    if (sender) return this.read(sender.id)
+    const who = /^(?:刚才|刚刚|微信|消息|这条|是)*谁(?:给我)?发(?:来)?的?(?:微信|消息)?(?:呢|啊|呀)?$/.test(key)
+    if ((this.enabled || /微信/.test(key)) && (who || readMessage.test(key) || /^(?:微信|他|她|对方)?(?:刚才)?说了什么(?:呢|啊)?$/.test(key))) {
+      if (this.enabled) await this.inbox.poll()
+      if (this.inbox.tray?.hint)
+        return this.answer('只收到了微信提醒，暂时看不到是谁或具体内容。可以说“后台查看微信”。', this.speaker)
+      const id = this.inbox.unread ?? this.inbox.current?.id
+      if (!id && this.inbox.messages.length) return this.answer('请在团队任务里选择要看的微信消息。', this.speaker)
+      if (who && id) {
+        const msg = this.inbox.choose(id)
+        this.lastWeChat = Date.now()
+        if (this.speaker?.kind === 'wechat') this.target = msg.id
+        return this.answer('是' + msg.from + '发来的。', this.speaker)
+      }
+      return this.read(id)
+    }
+    const senders = this.inbox.messages.filter(m => spokenKey(m.from) && key === spokenKey(m.from) + '说了什么')
+    if (senders.length > 1) return this.answer('有同名联系人，请在微信里核对。', this.speaker)
+    if (senders.length) return this.read(senders[0].id)
 
     const call = key.match(/^(?:请|帮我|麻烦你)?(?:把|让|请|叫|召唤|切换到|转到|换成|喊)?(.{1,26}?)(?:过来|来一下|出来|接听|上来|叫过来|叫来|接管|在吗|过来一下)(?:吧|一下)?$/)
     if (call && (this.select(call[1]) || generic.test(call[1]) || /代理|助手|智能体/.test(call[1]) || /^(请|帮我)?(让|叫|喊|召唤)/.test(key)))
@@ -276,7 +313,8 @@ export class Team {
       return this.assign(current, text, id, route)
     }
     if (/^(?:请|帮我|请帮我|你帮我|给我)?(?:回(?:复)?(?:一下|一条|个)?微信|微信回(?:复)?|发微信)/.test(key)
-        || (this.inbox.current && /^(?:请|帮我)?(?:回复?[他她]|回一下|回复消息)/.test(key))) {
+        || (this.enabled && /^(?:请|帮我)?(?:就|直接|原样)?(?:回复?[他她]|回一下|回复消息)/.test(key))) {
+      if (this.inbox.tray?.hint) return this.answer('当前只有提醒，请先说“后台查看微信”，再选择要回复的消息。')
       const wx = this.members.filter(m => m.kind === 'wechat')
       if (wx.length !== 1) return this.answer(wx.length ? '请点名一位微信子代理。' : '请先添加一位负责微信回复的子代理。')
       this.summon(spokenKey(wx[0].name))
@@ -309,6 +347,15 @@ export class Team {
           this.announced.add(notice.id)
           if (this.announced.size > 100) this.announced.delete(this.announced.values().next().value!)
           return sendJson(res, 200, { audio })
+        }
+        if (body?.action === 'restore') return sendJson(res, 200, { status: await this.restore(body.background === true) })
+        if (body?.action === 'authorize-notifications' && this.inbox.tray?.enabled) {
+          await this.inbox.tray.authorize()
+          return sendJson(res, 200, {})
+        }
+        if (body?.action === 'dismiss-hint' && this.inbox.tray && this.inbox.tray.hint === body.id) {
+          this.inbox.tray.clearHint()
+          return sendJson(res, 200, {})
         }
         if (body?.action === 'read' && typeof body.id === 'string') return sendJson(res, 200, { text: this.read(body.id).reply })
         if (!body) throw new Error('团队请求无效。')

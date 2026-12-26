@@ -1,6 +1,6 @@
 {
   "name": "dsh-voice-pet",
-  "version": "0.16.0",
+  "version": "0.17.0",
   "description": "Windows 纯软件语音桌宠的 DeepSeek Harness 插件。",
   "license": "MIT",
   "type": "module",
@@ -42,6 +42,8 @@
     "dist/microphone.js",
     "assets/silero_vad.onnx",
     "dist/wechat-bridge.exe",
+    "dist/notification-bridge.exe",
+    "dist/wechat-signal.exe",
     "windows/*.cs",
     "docs/team.md",
     "assets/SILERO-VAD-LICENSE",
@@ -67,7 +69,7 @@
     "smoke:work": "node scripts/work-smoke.mjs",
     "smoke:ui": "node scripts/workspace-ui-smoke.mjs",
     "smoke:team": "node scripts/team-smoke.mjs",
-    "smoke:wechat": "node scripts/wechat-smoke.mjs",
+    "smoke:wechat": "node scripts/wechat-smoke.mjs && node scripts/build-notifications.mjs --test && node scripts/build-signal.mjs --test && node scripts/tray-smoke.mjs",
     "smoke:package": "node scripts/package-smoke.mjs",
     "smoke:markdown": "node scripts/markdown-smoke.mjs"
   },

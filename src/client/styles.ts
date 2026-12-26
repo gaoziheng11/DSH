@@ -286,6 +286,13 @@ export const styles = `
 .dvp-wechat .dvp-team-line strong { color:var(--ok); }
 .dvp-wechat .dvp-team-line > span { flex:1 0 100%; order:3; }
 .dvp-wechat .dvp-team-line button { margin-left:auto; }
+.dvp-tray-settings { display:grid; gap:9px; background:var(--inset); border-radius:12px; padding:14px; }
+.dvp-tray-settings .dvp-muted { margin:0 0 4px 23px; line-height:1.6; }
+.dvp-receivers { display:flex; flex-wrap:wrap; gap:6px; font-size:11px; color:var(--muted); }
+.dvp-receivers span { padding:4px 7px; border-radius:6px; background:var(--inset); }
+.dvp-receivers [data-ready=true] { color:var(--ok); background:var(--ok-bg); }
+.dvp-receive-actions { margin:3px 0; }
+.dvp .dvp-receive-actions button { font-size:12px; padding:6px 9px; color:var(--teal); }
 .dvp-job-title { line-height:1.55; }
 .dvp-team-job,.dvp-batch,.dvp-plan,.dvp-wechat,.dvp-notes {
   border:1px solid var(--line); background:var(--card); border-radius:14px; padding:13px; overflow-wrap:anywhere;

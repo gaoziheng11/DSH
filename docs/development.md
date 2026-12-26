@@ -1,5 +1,12 @@
 # 开发手册
 
+## 0.17.0 微信托盘提醒与后台核对
+
+- `src/host/wechat-tray.ts` 管理 Windows 通知的时间范围、去重、提醒和监听器生命周期。`windows/WeChatSignal.cs` 只接收微信的窗口闪烁信号。`windows/Notifications.cs` 使用 WinRT 通知侦听器，只有用户点击请求权限时才调用授权接口。三个后台选项默认关闭，断开微信时一并清除。
+- `windows/WeChatWindow.cs` 支持最小化时只读 UIA 预览。仅在用户明确要求时恢复经过核对的主窗口，可将其置于其他窗口之后。轮询不恢复窗口，隐藏或最小化时不做 OCR 或发送。
+- `wechat.ts` 和 `team-jobs.ts` 将后台预览与可提交的会话分开。核对时重新扫描，匹配后更换一次性确认标识，发送前再核对界面。正文和草稿不写入任务记录。
+- `npm run smoke:wechat` 包括通知来源过滤、权限、闪烁合并、最小化、恢复、重复确认和主代理隔离。另用 `npm run smoke:ui` 运行模拟通知到草稿的完整界面测试。发布包需同时包含三个 Windows 助手，详见[团队使用说明](team.md)。
+
 ## 0.16.0 协作分工和团队面板
 
 - `team-planner.ts` 将点名指令或模型建议转为可编辑步骤。用户确认后再次校验主代理、成员、工作目录和前序编号。微信与一般工具任务分开处理。
@@ -197,7 +204,7 @@ npm run smoke -- --speech
 | `npm run typecheck` | 检查 TypeScript |
 | `npm run build` | 生成宿主、前端、语音与知识库工作进程、麦克风模块和微信连接程序 |
 | `npm run smoke:team` | 模拟微信、DSH 和模型，检查团队交接、并行任务、消息隔离和一次性确认。加 `-- --speech` 验证本机播报 |
-| `npm run smoke:wechat` | 用本机 Windows 简体中文 OCR 测试虚构会话与跨进程通信 |
+| `npm run smoke:wechat` | 用虚构会话、通知与闪烁测试 OCR、跨进程通信与托盘核对流程 |
 | `npm run smoke:ui` | 在无头浏览器中验证团队设置、模拟微信流程和窄屏布局 |
 | `npm run smoke` | 检查本机路由、静音检测、分段转写、思考等级、轮次取消、语音协议、人格、时间工具和客户端加载，运行前先构建 |
 | `npm run smoke -- --speech` | 用中文样本验证 CPU 上的 VAD、ASR、模型接口和 Kokoro WAV，模型回答使用固定测试替身 |
@@ -254,7 +261,7 @@ npm run setup:models
 npm run check
 npm pack
 $dshCli = 'F:\DeepseekHarnessWindows\resources\runtime\cli\bin\dsh.cmd'
-$pluginPackage = (Resolve-Path -LiteralPath '.\dsh-voice-pet-0.16.0.tgz').Path
+$pluginPackage = (Resolve-Path -LiteralPath '.\dsh-voice-pet-0.17.0.tgz').Path
 & $dshCli plugin --profile desktop add $pluginPackage --ignore-scripts
 ~~~
 

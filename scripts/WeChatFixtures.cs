@@ -1,5 +1,6 @@
 // This test executable has no Win32 or WeChat window code linked into it.
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
@@ -9,16 +10,30 @@ using System.Linq;
 using System.Web.Script.Serialization;
 
 namespace PetWechat {
-    sealed class Fixture : IWindow {
+    sealed class Fixture : IWeChatWindow {
         public string Key { get { return "local-fixture"; } }
         public string Version { get { return "offline"; } }
-        public IControls Controls { get { return null; } }
+        public IControls Controls { get; set; }
+        public bool Minimized { get; set; }
+        public bool PositionFailed;
+        public void ValidateRead(bool background) {
+            if (background && PositionFailed) throw new ChannelException("无法移至后台");
+        }
+        sealed class Preview : IControls {
+            public bool Attempted { get { return false; } }
+            public bool Typed { get { return false; } }
+            public List<Row> ReadUnread() {
+                return new List<Row> { new Row { window="local-fixture", channel="uia", from="测试同事",
+                    label="测试同事\n[4条] \n明天下午三点开会\n12:30\n" } };
+            }
+            public void Reply(Row row, string text) { throw new Exception("read-only preview used for sending"); }
+        }
         public string Name = "测试同事", Message = "明天下午三点开会", Title = "测试同事";
         public string Input = "", Sent = "", SendLabel = "发送";
         public Action<Fixture> AfterCapture;
         public bool Connected = true, Badge = true, Open = false, Duplicate, Dark, Mismatch, Unconfirmed, GrayAvatar, RedAvatar;
         public bool Compact, Dot;
-        public int Clicks, Typed, Sends, Shift, ListWidth = 240;
+        public int Clicks, Typed, Sends, Captures, Shift, ListWidth = 240;
         public double Scale = 1.25;
         int D(double dp) { return (int)Math.Round(Scale * dp); }
 
@@ -47,6 +62,7 @@ namespace PetWechat {
         }
 
         public Screen Capture() {
+            Captures++;
             var bmp = new Bitmap(D(1024), D(700),PixelFormat.Format32bppRgb);
             int rail = Compact ? 62 : 67, right = rail+ListWidth;
             using (var g = Graphics.FromImage(bmp)) {
@@ -119,10 +135,65 @@ namespace PetWechat {
             }
         }
 
+        static void Reject(Action run) {
+            try { run(); }
+            catch (ChannelException) { return; }
+            throw new Exception("expected bridge to reject the operation");
+        }
+        static void TestOperations() {
+            Check(WeChatProfile.IsQt("Qt51514QWindowIcon") && !WeChatProfile.IsQt("Qt51514QWindowToolSaveBits"),"Qt class");
+            Check(!WeChatProfile.IsMain("","微信",false,false),"unverified tray helper");
+            Check(WeChatProfile.IsMain("mmui::MainWindow","",false,false) &&
+                WeChatProfile.IsMain("","微信",false,true),"known tray window");
+            Check(!WeChatProfile.IsMain("","测试同事",false,true) &&
+                !WeChatProfile.IsMain("mmui::ChatSingleWindow","微信",true,true),"standalone chat window");
+            Check(WeChatProfile.IsMain("","WeChat (3)",true,false),"visible WeChat title");
+            Check(WeChatProfile.HasUnreadPreview("已置顶\n[4条] \r\n消息内容\n12:00"),"multiline unread");
+            Check(WeChatProfile.HasUnreadPreview("1 条未读 消息内容"),"legacy unread");
+            Check(WeChatProfile.BadgeOnly("已置顶\n[4条] \r\n") && !WeChatProfile.BadgeOnly("[4条] \n预览"),"hidden preview");
+            foreach (string status in new[] { "[4条] \n", "[4条] 普通预览", "[图片]", "0 条未读 旧消息", "2024条" })
+                Check(!WeChatProfile.HasUnreadPreview(status),"unexpected unread " + status);
+
+            var f = new Fixture();
+            int scans = 0, restores = 0;
+            bool allowMinimized = false, toBackground = false;
+            Func<bool,IWeChatWindow> locate = allow => { scans++; allowMinimized = allow; return f; };
+            Func<string,bool,IWeChatWindow> restore = (key, behind) => { restores++; toBackground = behind; return f; };
+            var json = new JavaScriptSerializer();
+            Func<Bridge.Request,string> run = request => json.Serialize(Bridge.Run(request,locate,restore));
+            var scan = run(new Bridge.Request { action="scan" });
+            Check(scans == 1 && restores == 0 && !allowMinimized && scan.Contains(f.Name),"silent scan");
+            Check(run(new Bridge.Request { action="restore" }) == scan && restores == 1 && !toBackground,"restore then scan");
+            var bg = new Bridge.Request { action="restore", window=f.Key, background=true };
+            Check(run(bg).Contains("\"background\":true") && restores == 2 && toBackground,"background confirmation");
+            f.PositionFailed = true;
+            Reject(() => run(bg));
+            Reject(() => run(new Bridge.Request { action="restore",window="different-window" }));
+            Reject(() => run(new Bridge.Request { action="restore",text="草稿" }));
+            Reject(() => run(new Bridge.Request { action="restore",target=new Row() }));
+            Reject(() => run(new Bridge.Request { action="send",background=true }));
+            Reject(() => run(new Bridge.Request { action="send",minimized=true }));
+            Reject(() => run(new Bridge.Request { action="scan",background=true }));
+            Check(restores == 4 && scans == 1,"wrong restore dispatch");
+            int captures = f.Captures;
+            f.Minimized = true;
+            var read = new Bridge.Request { action="scan",minimized=true };
+            Reject(() => run(read));
+            f.Controls = new Preview();
+            var result = run(read);
+            Check(allowMinimized && result.Contains("\"minimized\":true") && result.Contains("\"mode\":\"uia\"") &&
+                result.Contains(f.Message),"read-only UIA preview");
+            Reject(() => run(new Bridge.Request { action="scan" }));
+            Reject(() => run(new Bridge.Request { action="send",target=new Row { channel="uia" },text="草稿" }));
+            Check(restores == 4 && f.Captures == captures && f.Clicks == 0 && f.Typed == 0 && f.Sends == 0,
+                "unexpected input, capture or restore");
+            Console.WriteLine("Read-only minimized scan and explicit restore fixtures passed.");
+        }
+
         [MTAThread]
         static int Main(string[] args) {
             if (args.Length == 0) {
-                Bridge.ProcessRequest(() => new Fixture());
+                Bridge.ProcessRequest(allow => new Fixture(), (key,background) => new Fixture());
                 return 0;
             }
             Console.OutputEncoding = new System.Text.UTF8Encoding(false);
@@ -130,6 +201,7 @@ namespace PetWechat {
         }
         static void Run() {
             var timer = Stopwatch.StartNew();
+            TestOperations();
             foreach (double scale in new[]{ 1.0, 1.25, 1.5, 2.0 }) foreach (bool dark in new[]{ false,true }) {
                 var f = new Fixture { Scale = scale, Dark = dark, ListWidth = scale > 1 ? 285 : 240 };
                 Console.WriteLine("Testing DPI scale {0}, dark {1}", scale, dark);

@@ -15,6 +15,8 @@ const file = resolve(manifest.name + '-' + manifest.version + '.tgz')
 const tar = (...args) => execFileSync('tar.exe', args, { windowsHide: true, maxBuffer: 4 * 1024 * 1024 })
 const paths = tar('-tf', file).toString().trim().split(/\r?\n/)
 assert.ok(paths.includes('package/dist/wechat-bridge.exe'))
+assert.ok(paths.includes('package/dist/notification-bridge.exe'))
+assert.ok(paths.includes('package/dist/wechat-signal.exe'))
 assert.ok(paths.every(p => /^package\/[\w./-]+$/.test(p) && !p.includes('..') &&
   !/test\.exe|\.ps1$|node_modules|agent\.json|\/outputs\/|\/scripts\//.test(p)))
 const content = name => tar('-xOf', file, 'package/' + name)
@@ -24,7 +26,9 @@ for (const name of paths.map(p => p.slice('package/'.length))) {
   assert.ok(data.equals(await readFile(name)), 'Archive differs from the build: ' + name)
 }
 const code = content('dist/host.js').toString()
-assert.match(code, /wechat-bridge\.exe/)
+assert.match(code, /wechat-bridge/)
+assert.match(code, /notification-bridge/)
+assert.match(code, /wechat-signal\.exe/)
 assert.doesNotMatch(code + content('dist/client.js').toString(), /manual-done|add-message|wechat\.ps1/)
 const fixture = buildWeChat(true)
 const temp = await mkdtemp(resolve('dist', 'pet-package-'))
@@ -76,6 +80,8 @@ try {
   for (let i = 0; i < 100 && !state.inbox.length; i++) { await delay(100); state = await view() }
   assert.match(state.connection, /offline.*本机窗口识别/)
   assert.equal(state.inbox[0].from, '测试同事')
+  assert.equal(state.tray, false)
+  assert.match((await request('team', { action: 'restore', background: true })).status, /放到其他窗口后面/)
   assert.match(await say('说了什么'), /明天下午三点开会/)
   assert.match(await say('让子代理过来'), /我是小微/)
   assert.match(await say('就回他，明天下午三点见'), /确认/)
