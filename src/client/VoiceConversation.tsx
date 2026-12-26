@@ -72,7 +72,7 @@ export function VoiceConversation({ disabled, onActiveChange }: ConversationProp
   const composer = useRef<HTMLInputElement>(null)
   const [notice, setNotice] = useState('')
   const [settingsOpen, setSettingsOpen] = useState(false)
-  const [openTeam, setOpenTeam] = useState(false)
+  const [openTeam, setOpenTeam] = useState<boolean | 'bot'>(false)
   const [continuous, setContinuous] = useState(false)
   const [interrupt, setInterrupt] = useState(() => {
     try {
@@ -464,7 +464,7 @@ export function VoiceConversation({ disabled, onActiveChange }: ConversationProp
       <div className="dvp-chat">
         {team.view && <TeamBar key={team.view.owner} view={team.view} disabled={!ready || controlsDisabled}
           connectionDisabled={controlsDisabled} onConnectionChanged={() => setCatalog(prev => prev && ({ ...prev, teamEnabled: true }))}
-          configure={configureTeam} refresh={team.refresh}
+          configure={configureTeam} configureBot={() => { setOpenTeam('bot'); setSettingsOpen(true) }} refresh={team.refresh}
           say={text => void sendText(text)} />}
         <div className="dvp-chat-main">
         {team.error && <p role="alert" className="dvp-error">{team.error}</p>}

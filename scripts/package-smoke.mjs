@@ -26,6 +26,8 @@ for (const name of paths.map(p => p.slice('package/'.length))) {
   assert.ok(data.equals(await readFile(name)), 'Archive differs from the build: ' + name)
 }
 const code = content('dist/host.js').toString()
+assert.match(code, /ilinkai\.weixin\.qq\.com/)
+assert.ok(paths.includes('package/assets/QRCODE-LICENSE'))
 assert.match(code, /wechat-bridge/)
 assert.match(code, /notification-bridge/)
 assert.match(code, /wechat-signal\.exe/)
@@ -69,6 +71,9 @@ try {
     return JSON.parse(body)
   }
   const view = () => request('team?agentId=' + agentId)
+  const bot = await request('weixin-bot?agentId=' + agentId)
+  assert.equal(bot.phase, 'off')
+  assert.equal(bot.writable, false)
   const say = async transcript => {
     const path = 'turn?' + new URLSearchParams({ agentId, provider: 'stub', model: 'mock', turnId: randomUUID(), asr: 'off', tts: 'off' })
     return (await request(path, { transcript })).reply

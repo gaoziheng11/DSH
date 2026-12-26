@@ -45,6 +45,7 @@ export function useTeam(agentId?: string) {
 interface Props {
   view: TeamView
   configure(): void
+  configureBot(): void
   refresh(): void
   onConnectionChanged(): void
   connectionDisabled: boolean
@@ -52,7 +53,7 @@ interface Props {
   disabled: boolean
 }
 
-export function TeamBar({ view, configure, refresh, onConnectionChanged, connectionDisabled, say, disabled }: Props) {
+export function TeamBar({ view, configure, configureBot, refresh, onConnectionChanged, connectionDisabled, say, disabled }: Props) {
   const [open, setOpen] = useState(false)
   const [read, setRead] = useState<{ id: string; text: string }>()
   const [feedback, setFeedback] = useState('')
@@ -136,7 +137,14 @@ export function TeamBar({ view, configure, refresh, onConnectionChanged, connect
       </div>
       <div className="dvp-wechat">
         <div className="dvp-team-line">
-          <strong><Icon name="message" />电脑版微信{view.background && ' · 持续检查'}</strong>
+          <strong><Icon name="message" />微信机器人</strong>
+          <button type="button" onClick={configureBot}>机器人设置</button>
+          <span className="dvp-muted">扫码后用手机和主代理聊天、派工，无需打开电脑版微信。</span>
+        </div>
+      </div>
+      <div className="dvp-wechat">
+        <div className="dvp-team-line">
+          <strong><Icon name="message" />电脑版微信 · 好友消息{view.background && ' · 持续检查'}</strong>
           <span className="dvp-muted" role="status">{view.wechat ? view.connection : '登录微信后连接，可在“管理团队”开启托盘提醒。'}</span>
           <button type="button" disabled={sending || connectionDisabled} onClick={() => void toggleWeChat()}
             title={connectionDisabled ? '请在对话空闲时切换连接' : undefined}>
@@ -210,6 +218,7 @@ function TaskRow({ job, owner, busy, action, refresh }: {
     <div className="dvp-team-line">
       {job.plan && <b className="dvp-index">{job.plan.index}</b>}
       <strong>{job.name}</strong>
+      {job.botBinding && <small>微信机器人</small>}
       <small>{new Date(job.created).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</small>
       <strong className="dvp-state">{statusLabels[job.status]}</strong>
     </div>
