@@ -1,5 +1,26 @@
 # 开发手册
 
+## 0.16.0 协作分工和团队面板
+
+- `team-planner.ts` 将点名指令或模型建议转为可编辑步骤。用户确认后再次校验主代理、成员、工作目录和前序编号。微信与一般工具任务分开处理。
+- `team-jobs.ts` 保存任务回执后调度独立会话，按显式依赖交接有限的结果。重启后排队中的步骤与运行中的步骤一起标记为中断，不自动重试。
+- `TeamEditor.tsx` 管理成员专属记忆与按需启用的宿主微信轮询。`PlanEditor.tsx` 编辑待确认分工。`TeamBar.tsx` 按组显示结果和授权请求。
+- 在 Windows 执行 `npm run check` 和 `npm run smoke:ui`。模拟窗口截图保存在 `dist/ui-preview/`。打包后再执行 `npm run smoke:package`，检查归档和模拟微信桥接。
+
+## 0.15.1 微信紧凑布局
+
+根据未读标记中心与导航栏之间的距离区分 36 和 44 像素头像，随 DPI 缩放。紧凑模式下将联系人和预览的左边界前移，避免首字被裁切。离线测试新增小红点与数字角标两种紧凑布局。
+
+## 0.15.0 本地微信直连
+
+- 打开「团队任务」即可连接和断开 Windows 微信，直接读取本机聊天列表中的未读预览。使用方法、限制和参考项目见[团队说明](team.md)。
+- `scripts/build-wechat.mjs` 调用 Windows x64 的 .NET Framework 编译器和系统 WinMetadata。`windows/WeChatWindow.cs` 处理窗口和控件，`Screen.cs` 与 `Conversation.cs` 识别列表并复核回复，`Bridge.cs` 通过标准输入和输出传递一组 UTF-8 JSON。构建时生成 `dist/wechat-bridge.exe`。无需在运行时安装或下载第三方微信程序。
+- `npm run smoke:wechat` 只编译和调用离线替身。测试程序链接正式的 OCR、会话判断和通信代码，使用虚构窗口替代 Windows 窗口控制。测试项目包括四档缩放与两套主题、同名和过期会话、保留已有草稿、窗口突然变化、输入内容和提交状态。测试结果不能证明实际微信兼容。
+
+## 0.14.0 本地代理团队
+
+- 主代理可唤醒、分配后台工作、汇报进度。每个子代理拥有可编辑的名字、人格、工作职责和音色。各任务独立授权。微信拟稿只接收来信预览和用户要求，发送需单独确认。
+
 ## 0.13.2 文档更新
 
 - README 重写：补充 0.9–0.13 的语音/文字输入、设置抽屉、原生 Agent 与工作区、聊天渲染（Markdown、代码高亮、公式、表格、路径定位）等说明，清理 0.8.0/0.12.0 的旧版本号与旧安装步骤。
@@ -174,12 +195,16 @@ npm run smoke -- --speech
 | `npm ci` | 按锁文件安装开发依赖和 sherpa-onnx 原生运行时 |
 | `npm run setup:models` | 下载约 310 MB 的两个官方模型归档，逐个验证 SHA-256 后解包到 `%USERPROFILE%\.dsh\dsh-voice-pet\models`。执行需要 Python 和 curl，模型安装后可重复运行 |
 | `npm run typecheck` | 检查 TypeScript |
-| `npm run build` | 生成 `dist/host.js`、`dist/client.js`、`dist/microphone.js` 和 `dist/speech-worker.js` |
+| `npm run build` | 生成宿主、前端、语音与知识库工作进程、麦克风模块和微信连接程序 |
+| `npm run smoke:team` | 模拟微信、DSH 和模型，检查团队交接、并行任务、消息隔离和一次性确认。加 `-- --speech` 验证本机播报 |
+| `npm run smoke:wechat` | 用本机 Windows 简体中文 OCR 测试虚构会话与跨进程通信 |
+| `npm run smoke:ui` | 在无头浏览器中验证团队设置、模拟微信流程和窄屏布局 |
 | `npm run smoke` | 检查本机路由、静音检测、分段转写、思考等级、轮次取消、语音协议、人格、时间工具和客户端加载，运行前先构建 |
 | `npm run smoke -- --speech` | 用中文样本验证 CPU 上的 VAD、ASR、模型接口和 Kokoro WAV，模型回答使用固定测试替身 |
 | `npm run smoke -- --gpu` | GPU 组件安装后，验证真实 ASR 和 TTS 走 CUDA |
-| `npm run check` | 依次执行类型检查、构建和基础冒烟 |
+| `npm run check` | 依次执行类型检查、构建、语音和工作区回归、团队与微信离线测试 |
 | `npm pack` | 自动重建并生成本地安装包 |
+| `npm run smoke:package` | 紧接打包后执行。逐一对比归档和构建文件，将归档里的宿主放入独立目录，只连接离线模拟窗口，验证读预览、交接、确认和进度查询 |
 
 本机 ASR 使用 SenseVoice int8 离线接口，播报可从已安装的 Kokoro 中文音色中选择。 [SenseVoice 模型发布](https://github.com/k2-fsa/sherpa-onnx/releases/tag/asr-models) · [Kokoro 模型文档](https://k2-fsa.github.io/sherpa/onnx/tts/pretrained_models/kokoro.html)
 
@@ -229,8 +254,8 @@ npm run setup:models
 npm run check
 npm pack
 $dshCli = 'F:\DeepseekHarnessWindows\resources\runtime\cli\bin\dsh.cmd'
-$pluginPackage = (Resolve-Path -LiteralPath '.\dsh-voice-pet-0.13.1.tgz').Path
-& $dshCli plugin --profile desktop add $pluginPackage
+$pluginPackage = (Resolve-Path -LiteralPath '.\dsh-voice-pet-0.16.0.tgz').Path
+& $dshCli plugin --profile desktop add $pluginPackage --ignore-scripts
 ~~~
 
 上面的 `dsh.cmd` 路径按开发机填写。插件已发布到 npm（<https://www.npmjs.com/package/dsh-voice-pet>），也可以跳过打包，直接执行 `& $dshCli plugin --profile desktop add dsh-voice-pet`。装好后重新打开 DSH。确认「语音桌宠」出现，模型列表可用，开启连续模式，说两轮，中间等桌宠一次说完、另一次尝试在播报时接话，再核对转写、回答和播报。也可用底部三个设备检查按钮排查 Host、麦克风和扬声器。 [DSH 打包与安装插件](https://deepseek-harness.github.io/deepseek-harness/develop/basic/publish) · [桌面 CLI 及 profile 管理](https://github.com/deepseek-ai/deepseek-harness/blob/master/apps/desktop/README.md)

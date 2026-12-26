@@ -132,6 +132,9 @@ dsh_plg/
 | [src/client/voice-turn-api.ts](src/client/voice-turn-api.ts) | 调用转写、模型回复和取消接口，并合并分段文字 | 修改识别请求、合并规则或取消交互时 |
 | [src/client/voice-audio.ts](src/client/voice-audio.ts) | 录制音频、生成 PCM 和播放 WAV | 改录音格式、重采样或播放实现时 |
 | [src/host/index.ts](src/host/index.ts) | DSH Host 入口，装配和清理本地 HTTP 路由 | 接会话、模型或其他 Host 功能时 |
+| [team.ts](src/host/team.ts) 和 [team-jobs.ts](src/host/team-jobs.ts) | 语音交接、任务摘要、并行执行和微信确认 | 调整派工与进度查询时 |
+| [TeamBar.tsx](src/client/TeamBar.tsx) 和 [TeamEditor.tsx](src/client/TeamEditor.tsx) | 团队任务、连接状态和子代理设置 | 调整团队面板时 |
+| [wechat.ts](src/host/wechat.ts) 和 [windows](windows) | 本机微信窗口、无障碍控件、OCR 和消息校验 | 调整直连方式时 |
 | [src/host/agent.ts](src/host/agent.ts) | 保存人格和聊天记录，在缺少原生服务时提供简单对话和时钟工具 | 改对话上下文、人格存储或 Agent 工具时 |
 | [src/host/deepseek-speech.ts](src/host/deepseek-speech.ts) | DeepSeek ASR/TTS HTTP 接入和 DSH 凭据引用 | 改云端语音接口、超时或错误信息时 |
 | [src/host/http.ts](src/host/http.ts) | 限制路由请求来源和大小，统一读取请求与发送 JSON | 修改路由请求规则时 |
@@ -160,4 +163,4 @@ dsh_plg/
 | `dist/client.js` | `npm run build` 生成的客户端入口，DSH 的客户端模块加载器加载它 |
 | `dist/microphone.js` | `npm run build` 生成的实时麦克风 AudioWorklet 脚本 |
 | `dist/speech-worker.js` | `npm run build` 生成的本机语音推理子进程入口 |
-| `dsh-voice-pet-0.13.1.tgz` | `npm pack` 生成的安装归档，改版本后文件名也会变化 |
+| `dsh-voice-pet-0.15.1.tgz` | `npm pack` 生成的安装归档，改版本后文件名也会变化 |

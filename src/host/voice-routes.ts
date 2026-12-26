@@ -1,6 +1,9 @@
 import { NativeWork, workError, type Agents, type Runtime } from './native-work'
 import { createRevealRoute } from './reveal-route'
-import { AgentWorkspace, ContextBudgetError } from './agent-workspace'
+import { AgentWorkspace, ContextBudgetError, type LlmComplete } from './agent-workspace'
+import { Team } from './team'
+import type { WeChatAdapter } from './wechat'
+import { TEAM_PATH } from '../shared/team'
 import { createWorkspaceRoutes } from './workspace-routes'
 import { StreamingSpeech, writeEvent } from './streaming-output'
 import { createStreamingAsrRoutes } from './streaming-asr-routes'
@@ -26,7 +29,7 @@ const failure = {
   tts: '回复已生成，本机语音合成失败。可以查看文字回复。',
 }
 
-export function createVoiceRoutes(llm: LlmService, credentials: () => CredentialStore | undefined, services: () => Agents | undefined = () => undefined, runtime: Runtime = {}) {
+export function createVoiceRoutes(llm: LlmService, credentials: () => CredentialStore | undefined, services: () => Agents | undefined = () => undefined, runtime: Runtime = {}, wechat?: WeChatAdapter) {
   const acceleration = new SpeechCuda()
   const speech = new SpeechProcess(acceleration)
   const recognizer = new SpeechProcess(acceleration)
@@ -36,18 +39,23 @@ export function createVoiceRoutes(llm: LlmService, credentials: () => Credential
   let currentTurn: { id: string; controller: AbortController } | undefined
   const workspace = new AgentWorkspace()
   const work = new NativeWork(workspace, services, runtime)
-  workspace.connectLlm(async ({ provider, model, system, user, maxTokens, signal }) => {
+  const complete: LlmComplete = async ({ provider, model, system, user, maxTokens, signal }) => {
     let text = ''
+    let blocks = ''
     for await (const chunk of llm.stream({
       provider, model, system, maxTokens, signal,
       messages: [{ role: 'user', content: [{ type: 'text', text: user }] }],
     })) {
       signal.throwIfAborted()
       if (chunk.type === 'text-delta' && chunk.text) text += chunk.text
-      if (chunk.type === 'finish' && chunk.reason?.kind === 'error') throw new Error('模型调用失败')
+      if (chunk.type === 'block-end' && chunk.block?.type === 'text') blocks += chunk.block.text
+      if (chunk.type === 'finish' && ['error', 'aborted', 'max-tokens'].includes(chunk.reason?.kind ?? '')) throw new Error('模型未能完成回复。')
     }
-    return text
-  })
+    return text || blocks
+  }
+  workspace.connectLlm(complete)
+  const team = new Team(workspace, work, complete, wechat)
+  let announcing: AbortController | undefined
   const agent = createAgent(llm, workspace)
   const lifecycle = new AbortController()
   let cachedDraft: { key: string; at: number; answer: { reply: string; usedClock: boolean } } | undefined
@@ -55,6 +63,22 @@ export function createVoiceRoutes(llm: LlmService, credentials: () => Credential
   let settingAgent = false
   const management = createWorkspaceRoutes(workspace, () => work.busy() || busy || settingAgent || recognizing || online.active(),
     (value) => { settingAgent = value; cachedDraft = undefined })
+
+  const teamRoute = team.routeHandler(async (text, data) => {
+    if (busy || settingAgent || announcing || !isLocalVoice(data.localVoice) || !isCloudVoice(data.cloudVoice))
+      throw new Error('当前正在对话，请稍后播报。')
+    const controller = announcing = new AbortController()
+    const signal = AbortSignal.any([controller.signal, lifecycle.signal, AbortSignal.timeout(25_000)])
+    try {
+      if (data.tts === 'local') return await speech.run({ operation: 'tts', text, voice: data.localVoice }, signal)
+      if (data.tts === 'deepseek') {
+        const key = await resolveSpeechKey(credentials())
+        signal.throwIfAborted()
+        if (key) return await synthesizeDeepSeek(text, data.cloudVoice, key, signal)
+      }
+      throw new Error('语音合成未就绪。')
+    } finally { announcing = undefined }
+  })
 
   const accelerationStatus: RouteHandler = async (request, response) => {
     const installing = request.method === 'POST'
@@ -121,6 +145,7 @@ export function createVoiceRoutes(llm: LlmService, credentials: () => Credential
         speech: { localAsr, localTts, streamingAsr: online.ready(), vadReady: listener.ready(), ...await credentialStatus(credentials()) },
         agent: await agent.state(),
         agentId: workspace.activeId,
+        teamEnabled: !!workspace.active.team,
         native: work.available(), defaultCwd: work.defaultCwd,
         project: await work.project().catch(() => undefined),
       }
@@ -212,6 +237,7 @@ export function createVoiceRoutes(llm: LlmService, credentials: () => Credential
       return
     }
 
+    announcing?.abort()
     busy = true
     let stage: keyof typeof failure = 'asr'
     const client = new AbortController()
@@ -227,7 +253,7 @@ export function createVoiceRoutes(llm: LlmService, credentials: () => Credential
     response.once('close', onClose)
     const respond = async () => {
       if (response.destroyed || client.signal.aborted || lifecycle.signal.aborted) return
-      if (result.reply) {
+      if (result.reply && !result.aside) {
         const { transcript, reply, usedClock } = result
         cachedDraft = undefined
         result.turns = agent.remember({ transcript, reply, usedClock }, turnId)
@@ -296,8 +322,21 @@ export function createVoiceRoutes(llm: LlmService, credentials: () => Credential
         { provider, model, ...(reasoningEffort ? { reasoningEffort } : {}) }, signal, event => {
           if (!streaming && event.type === 'interaction') throw new Error('当前请求不支持交互。')
           if (streaming && !response.destroyed && !signal.aborted) response.write(JSON.stringify(event) + '\n')
-        })
-      accepted = !draft && !workId
+        }, team.jobs.briefing())
+      // Only final user utterances can route work. Do not speculate with a private assignment.
+      const aside = !workId && !draft ? await team.handle(result.transcript, turnId,
+        { provider, model, reasoningEffort }, params.get('continuous') || undefined) : undefined
+      if (aside) {
+        result.id = turnId
+        result.aside = { speaker: aside.speaker, sleeping: aside.sleeping }
+        if (aside.sleeping && !aside.reply) result.transcript = ''
+        if (aside.member) {
+          settings.localVoice = aside.member.localVoice
+          settings.cloudVoice = aside.member.cloudVoice
+        }
+        cachedDraft = undefined
+      }
+      accepted = !draft && !workId && !aside
       const commandText = result.transcript.replace(/\s+/g, '')
       const negative = /不要|不用|别|无需|先不/.test(commandText)
       const compactCommand = !negative && commandText.length <= 30
@@ -305,7 +344,9 @@ export function createVoiceRoutes(llm: LlmService, credentials: () => Credential
       const memoryCommand = !negative && commandText.length <= 30
         && /沉淀|整理|保存/.test(commandText) && /记忆/.test(commandText)
       let localAnswer: { reply: string; usedClock: boolean } | undefined
-      if (!workId && (compactCommand || memoryCommand)) {
+      if (aside || (draft && workspace.active.team)) {
+        localAnswer = { reply: aside?.reply ?? '', usedClock: false }
+      } else if (!workId && (compactCommand || memoryCommand)) {
         const before = workspace.active.usage.input
         let reply: string
         if (compactCommand) {
@@ -365,16 +406,16 @@ export function createVoiceRoutes(llm: LlmService, credentials: () => Credential
         if (native && !localAnswer) {
           localAnswer = { reply: draft ? '' : await nativeReply(), usedClock: false }
         }
-        const answer = localAnswer ?? reuse ?? await agent.reply(provider, model, result.transcript, signal, reasoningEffort, emit)
+        const answer = localAnswer ?? reuse ?? await agent.reply(provider, model, result.transcript, signal, reasoningEffort, emit, team.jobs.briefing())
         if (localAnswer || reuse) await emit((localAnswer ?? reuse)!.reply)
-        if (draft && !native && !answer.usedClock) cachedDraft = { key: draftKey, at: Date.now(), answer }
+        if (draft && !native && !workspace.active.team && !answer.usedClock) cachedDraft = { key: draftKey, at: Date.now(), answer }
         result.reply = answer.reply
         result.usedClock = answer.usedClock
-        if (!native || (!compactCommand && !memoryCommand && !draft)) result.sources = workspace.active.usage.sources
+        if (!aside && (!native || (!compactCommand && !memoryCommand && !draft))) result.sources = workspace.active.usage.sources
         stage = 'tts'
         if (!draft) await output.finish()
         signal.throwIfAborted()
-        if (!draft) {
+        if (!draft && !aside) {
           cachedDraft = undefined
           result.turns = agent.remember({ transcript: result.transcript, ...answer }, turnId)
           remembered = true
@@ -388,11 +429,11 @@ export function createVoiceRoutes(llm: LlmService, credentials: () => Credential
       stage = 'llm'
       if (native && !localAnswer) localAnswer = { reply: await nativeReply(), usedClock: false }
       const answer = localAnswer ?? await agent.reply(provider, model, result.transcript, signal, reasoningEffort,
-        async (delta) => { partialReply += delta })
+        async (delta) => { partialReply += delta }, team.jobs.briefing())
       result.reply = answer.reply
       result.usedClock = answer.usedClock
       stage = 'tts'
-      if (settings.tts !== 'off') {
+      if (settings.tts !== 'off' && result.reply) {
         const spoken = result.reply.replace(/[*_`#]/g, '').slice(0, 320)
         result.audio = settings.tts === 'deepseek' && key
           ? await synthesizeDeepSeek(result.reply.slice(0, 320), settings.cloudVoice, key, signal)
@@ -529,7 +570,7 @@ export function createVoiceRoutes(llm: LlmService, credentials: () => Credential
         sendJson(response, 400, { error: 'Agent 设置格式无效。' })
         return
       }
-      if (body.action === 'reset') await agent.reset()
+      if (body.action === 'reset') { await agent.reset(); team.reset() }
       else if (body.action === 'save' && 'persona' in body && typeof body.persona === 'string'
         && body.persona.length <= MAX_PERSONA_CHARS) {
         await agent.save(body.persona.trim())
@@ -583,6 +624,7 @@ export function createVoiceRoutes(llm: LlmService, credentials: () => Credential
 
   return {
     routes: [
+      { path: TEAM_PATH, handler: teamRoute },
       { path: WORK_PATH, handler: work.route(() => busy || settingAgent) },
       { path: REVEAL_PATH, handler: createRevealRoute(workspace, work) },
       { path: ACCELERATION_PATH, handler: accelerationStatus },
@@ -599,6 +641,7 @@ export function createVoiceRoutes(llm: LlmService, credentials: () => Credential
     ],
     dispose() {
       lifecycle.abort()
+      team.dispose()
       speech.stop()
       recognizer.stop()
       listener.dispose()

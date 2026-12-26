@@ -1,6 +1,6 @@
 {
   "name": "dsh-voice-pet",
-  "version": "0.13.2",
+  "version": "0.16.0",
   "description": "Windows 纯软件语音桌宠的 DeepSeek Harness 插件。",
   "license": "MIT",
   "type": "module",
@@ -41,6 +41,9 @@
     "README.md",
     "dist/microphone.js",
     "assets/silero_vad.onnx",
+    "dist/wechat-bridge.exe",
+    "windows/*.cs",
+    "docs/team.md",
     "assets/SILERO-VAD-LICENSE",
     "locale/*.json",
     "icon.svg",
@@ -55,7 +58,7 @@
     "typecheck": "tsc --noEmit",
     "build": "node scripts/build.mjs",
     "smoke": "node scripts/smoke.mjs",
-    "check": "npm run typecheck && npm run build && npm run smoke && npm run smoke:stream && npm run smoke:continuous && npm run smoke:workspace && npm run smoke:work && npm run smoke:markdown",
+    "check": "npm run typecheck && npm run build && npm run smoke && npm run smoke:stream && npm run smoke:continuous && npm run smoke:workspace && npm run smoke:work && npm run smoke:markdown && npm run smoke:team && npm run smoke:wechat",
     "prepack": "npm run build",
     "setup:models": "node scripts/setup-models.mjs",
     "smoke:stream": "node scripts/streaming-smoke.mjs",
@@ -63,6 +66,9 @@
     "smoke:workspace": "node scripts/workspace-smoke.mjs",
     "smoke:work": "node scripts/work-smoke.mjs",
     "smoke:ui": "node scripts/workspace-ui-smoke.mjs",
+    "smoke:team": "node scripts/team-smoke.mjs",
+    "smoke:wechat": "node scripts/wechat-smoke.mjs",
+    "smoke:package": "node scripts/package-smoke.mjs",
     "smoke:markdown": "node scripts/markdown-smoke.mjs"
   },
   "dsh": {

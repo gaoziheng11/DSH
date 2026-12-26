@@ -12,8 +12,10 @@ import { streamReply } from './streaming-api'
 import type { Interaction } from '../shared/contract'
 import { DshPrompt } from './DshPrompt'
 import { WorkBar } from './WorkBar'
+import { TeamBar, postTeam, useTeam } from './TeamBar'
 import { SettingsDrawer } from './SettingsDrawer'
 import { Markdown } from './Markdown'
+import { Icon, PetArt } from './PetArt'
 
 type Phase = 'idle' | 'opening' | ContinuousPhase
 
@@ -66,8 +68,11 @@ export function VoiceConversation({ disabled, onActiveChange }: ConversationProp
   const interaction = (request: Interaction) => setPrompts(previous => [...previous, request])
   const [progress, setProgress] = useState<string[]>([])
   const [draft, setDraft] = useState('')
+  const [planning, setPlanning] = useState(false)
+  const composer = useRef<HTMLInputElement>(null)
   const [notice, setNotice] = useState('')
   const [settingsOpen, setSettingsOpen] = useState(false)
+  const [openTeam, setOpenTeam] = useState(false)
   const [continuous, setContinuous] = useState(false)
   const [interrupt, setInterrupt] = useState(() => {
     try {
@@ -78,6 +83,12 @@ export function VoiceConversation({ disabled, onActiveChange }: ConversationProp
   })
   const [speech, setSpeech] = useState(loadSpeechPreferences)
   const [catalog, setCatalog] = useState<ModelCatalog>()
+  const team = useTeam(catalog?.agentId)
+  const [asides, setAsides] = useState<Array<VoiceReply & { after?: string }>>([])
+  const [sleeping, setSleeping] = useState(false)
+  const lastTurn = useRef<string | undefined>(undefined)
+  lastTurn.current = catalog?.agent.turns.at(-1)?.id
+  useEffect(() => { setAsides([]); setPlanning(false) }, [catalog?.agentId])
   const [requested, setRequested] = useState('')
   const [model, setModel] = useState('')
   const [reasoning, setReasoning] = useState<ReasoningSelection>()
@@ -170,8 +181,15 @@ export function VoiceConversation({ disabled, onActiveChange }: ConversationProp
   const turns = catalog?.agent.turns
   useEffect(() => {
     const panel = transcriptPane.current
+    if (!panel || typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(() => { panel.scrollTop = panel.scrollHeight })
+    observer.observe(panel)
+    return () => observer.disconnect()
+  }, [])
+  useEffect(() => {
+    const panel = transcriptPane.current
     if (panel) panel.scrollTop = panel.scrollHeight
-  }, [turns, result, progress])
+  }, [turns, result, progress, asides])
 
   const muted = (speech.tts === 'local' && !catalog?.speech.localTts)
     || (speech.tts === 'deepseek' && catalog?.speech.credentialSource === 'none')
@@ -214,6 +232,16 @@ export function VoiceConversation({ disabled, onActiveChange }: ConversationProp
   }
 
   function acceptAnswer(answer: VoiceReply) {
+    if (answer.aside) {
+      setSleeping(!!answer.aside.sleeping)
+      setResult(undefined)
+      if (answer.reply) {
+        const entry = { ...answer, after: lastTurn.current }
+        setAsides(previous => previous.some(item => item.id === answer.id) ? previous : [...previous.slice(-29), entry])
+      }
+      void team.refresh()
+      return
+    }
     setResult(answer)
     if (answer.turns) {
       const next = answer.turns
@@ -225,11 +253,19 @@ export function VoiceConversation({ disabled, onActiveChange }: ConversationProp
     if (disabled || agentBusy || active.current || !ready || !continuousReady) return
     const session: Session = { kind: 'continuous', controller: new AbortController() }
     open(session)
+    setSleeping(!!team.view?.wakeWord)
     try {
       await startContinuousVoice({
         agentId: catalog.agentId, provider: catalog.provider, model, speech: muted ? { ...speech, tts: 'off' } : speech, interrupt,
         projectId: catalog.project?.id,
         native: catalog.native, interaction,
+        teamEnabled: catalog.teamEnabled,
+        async nextNotice(id, signal) {
+          if (!catalog.agentId || !team.notice.current || muted) return
+          const response = await postTeam<{ audio?: string }>(catalog.agentId,
+            { action: 'announce', id: team.notice.current, session: id, ...speech }, signal)
+          return response.audio
+        },
         progress: detail => setProgress(previous => [...previous, detail]),
         getReasoningEffort: () => latestEffort.current,
         phase(value) {
@@ -299,15 +335,15 @@ export function VoiceConversation({ disabled, onActiveChange }: ConversationProp
     }
   }
 
-  async function sendText() {
-    const text = draft.trim()
+  async function sendText(command?: string) {
+    const text = (command ?? (planning ? '团队协作：' + draft.trim() : draft)).trim()
     if (!text || disabled || agentBusy || active.current || !ready || !catalog) return
     const controller = new AbortController()
     const session: Session = { kind: 'manual', controller, finishing: false }
     open(session)
     setPhase('processing')
     setProgress([])
-    setDraft('')
+    if (!command) { setDraft(''); setPlanning(false) }
     setNotice('')
     let context: AudioContext | undefined
     try {
@@ -363,6 +399,8 @@ export function VoiceConversation({ disabled, onActiveChange }: ConversationProp
         signal: AbortSignal.timeout(8000),
       })
       setCatalog((previous) => previous && ({ ...previous, agent }))
+      setAsides([])
+      void team.refresh()
       setResult(undefined)
       setProgress([])
       setNotice('')
@@ -377,6 +415,7 @@ export function VoiceConversation({ disabled, onActiveChange }: ConversationProp
   }
 
   const status = progress.length && phase === 'processing' ? '原生 Agent 正在工作…'
+    : phase === 'listening' && sleeping ? '待机 · 请说“' + team.view?.wakeWord + '”'
     : phase !== 'idle' ? labels[phase] : loading ? '正在读取模型…'
     : readingEffort ? '正在读取思考等级…' : ready ? labels.idle : '请检查设置'
   const controlsDisabled = loading || agentBusy || phase !== 'idle'
@@ -384,27 +423,51 @@ export function VoiceConversation({ disabled, onActiveChange }: ConversationProp
   const dshEffort = effortOptions.find(({ id }) => id === selection?.options?.defaultEffort)
   const dshDefault = dshEffort ? '跟随 DSH（' + effortLabel(dshEffort) + '）' : '跟随 DSH'
   const recordingManual = phase === 'recording' && active.current?.kind === 'manual'
+  function configureTeam() { setOpenTeam(true); setSettingsOpen(true) }
+  function planMode() {
+    if (!team.view?.members.some(m => m.kind !== 'wechat')) { configureTeam(); return }
+    setPlanning(!planning)
+    composer.current?.focus()
+  }
+
+  function sideTurns(after?: string) {
+    return asides.filter(item => item.after === after).map(turn => <React.Fragment key={turn.id}>
+      <div className="dvp-bubble dvp-team-plain" data-side="me">{turn.transcript}</div>
+      <div className="dvp-bubble dvp-team-plain" data-side="pet">
+        <strong className="dvp-team-who">{turn.aside?.speaker}</strong>{'  '}{turn.reply}
+      </div>
+    </React.Fragment>)
+  }
 
   return (
     <>
       <header className="dvp-chat-head">
-        <div>
-          <h1>语音桌宠</h1>
-          <p className="dvp-muted">{status}</p>
+        <div className="dvp-brand">
+          <PetArt small />
+          <div>
+            <h1>语音桌宠</h1>
+            <p className="dvp-muted" data-ready={ready}>{status}</p>
+          </div>
         </div>
         <div className="dvp-head-actions">
-          <button type="button" disabled={controlsDisabled || !catalog} onClick={() => void updateAgent('reset')}>新对话</button>
+          <button type="button" disabled={controlsDisabled || !catalog} onClick={() => void updateAgent('reset')}><Icon name="plus" />新对话</button>
           <button type="button" disabled={controlsDisabled || !catalog?.native} aria-expanded={projectsOpen}
             title={catalog?.project?.cwd ?? catalog?.defaultCwd} onClick={() => setProjectsOpen(!projectsOpen)}>
-            {projectsOpen ? '收起项目' : catalog?.project ? '工作区 · ' + catalog.project.cwd.split(/[\\/]/).at(-1) : catalog?.native ? 'DSH 工作区' : '仅聊天'}
+            <Icon name="folder" />{projectsOpen ? '收起项目' : catalog?.project ? '工作区 · ' + catalog.project.cwd.split(/[\\/]/).at(-1) : catalog?.native ? 'DSH 工作区' : '仅聊天'}
           </button>
           <span className="dvp-tag">{speech.asr === 'local' ? '本机识别' : speech.asr === 'deepseek' ? '云端识别' : '文字输入'}</span>
           <span className="dvp-tag">{speech.tts === 'local' ? '本机播报' : speech.tts === 'deepseek' ? '云端播报' : '文字回复'}</span>
-          <button type="button" onClick={() => setSettingsOpen(true)}>设置</button>
+          <button type="button" onClick={() => { setOpenTeam(false); setSettingsOpen(true) }}><Icon name="settings" />设置</button>
         </div>
       </header>
 
       <div className="dvp-chat">
+        {team.view && <TeamBar key={team.view.owner} view={team.view} disabled={!ready || controlsDisabled}
+          connectionDisabled={controlsDisabled} onConnectionChanged={() => setCatalog(prev => prev && ({ ...prev, teamEnabled: true }))}
+          configure={configureTeam} refresh={team.refresh}
+          say={text => void sendText(text)} />}
+        <div className="dvp-chat-main">
+        {team.error && <p role="alert" className="dvp-error">{team.error}</p>}
         {projectsOpen && catalog?.agentId && <WorkBar defaultCwd={catalog.defaultCwd} key={catalog.agentId} agentId={catalog.agentId}
           disabled={controlsDisabled} change={project => {
             setCatalog(previous => previous && ({ ...previous, project }))
@@ -413,6 +476,7 @@ export function VoiceConversation({ disabled, onActiveChange }: ConversationProp
             setNotice(project ? '已绑定 ' + project.cwd + '，可以直接问我项目问题。' : '已返回默认工作区，DSH 工具仍然可用。')
           }} />}
         <div className="dvp-transcript" ref={transcriptPane} aria-live="polite">
+          {sideTurns()}
           {(turns ?? []).map((turn, index) => <React.Fragment key={index}>
             <div className="dvp-bubble" data-side="me"><Markdown text={turn.transcript} /></div>
             <div className="dvp-turn-divider" role="presentation" />
@@ -420,6 +484,7 @@ export function VoiceConversation({ disabled, onActiveChange }: ConversationProp
               {turn.interrupted && <small className="dvp-muted">回答已打断，问题已保留</small>}
               {turn.usedClock && <small className="dvp-muted">已查询本机时间</small>}
             </div>
+            {turn.id && sideTurns(turn.id)}
           </React.Fragment>)}
           {(error || result?.error) && <p role="alert" className="dvp-error">{error || result?.error}</p>}
           {result?.transcript && !result.turns && <div className="dvp-bubble" data-side="me"><Markdown text={result.transcript} /></div>}
@@ -434,8 +499,18 @@ export function VoiceConversation({ disabled, onActiveChange }: ConversationProp
           </details>}
           {agentNotice && <p className="dvp-muted" role="status">{agentNotice}</p>}
           {notice && <p className="dvp-muted" role="status">{notice}</p>}
-          {!turns?.length && !result && !error && !notice
-            && <p className="dvp-muted dvp-chat-empty">{catalog?.native ? '可以直接问我文件内容，或让我整理资料。连续语音也会调用 DSH 工具，部分操作可直接执行。' : '可以打字、录音，或开启连续会话。'}</p>}
+          {!turns?.length && !asides.length && !result && !error && !notice && !loading &&
+            <div className="dvp-welcome">
+              <PetArt />
+              <h2>今天想一起做点什么？</h2>
+              <p>直接和我聊，或把一件事交给团队分工。</p>
+              <div>
+                {team.view?.members.length ? <>
+                  <button type="button" disabled={controlsDisabled || !ready} onClick={() => void sendText('团队都有谁')}><Icon name="team" />认识团队</button>
+                  <button type="button" disabled={controlsDisabled || !ready} onClick={() => void sendText('团队进度')}><Icon name="tasks" />查看进度</button>
+                </> : <button type="button" onClick={configureTeam}><Icon name="team" />添加第一位子代理</button>}
+              </div>
+            </div>}
         </div>
 
         {prompts[0] && catalog?.agentId && <DshPrompt key={prompts[0].nonce} request={prompts[0]}
@@ -458,23 +533,27 @@ export function VoiceConversation({ disabled, onActiveChange }: ConversationProp
               <button type="button" onClick={() => { if (active.current) complete(active.current) }}>取消</button>
             </div>
           ) : (
-            <form className="dvp-composer" onSubmit={(event) => { event.preventDefault(); void sendText() }}>
+            <form className="dvp-composer" data-plan={planning} onSubmit={(event) => { event.preventDefault(); void sendText() }}>
+              {planning && <p className="dvp-muted">先生成分工，确认后执行。目标和成员职责将发给当前模型。</p>}
               <div className="dvp-composer-row">
-                <input className="dvp-text-input" value={draft} maxLength={2000} aria-label="输入消息"
+                <input ref={composer} className="dvp-text-input" value={draft} maxLength={planning ? 1995 : 2000} aria-label="输入消息"
                   onChange={(event) => setDraft(event.target.value)}
-                  placeholder={speech.asr === 'off' ? '输入文字发送' : '输入文字，或先录音转成文字'}
+                  placeholder={planning ? '例如，查找文献、整理要点，再做一份组会 PPT' : '发给' + (team.view?.speaker || team.view?.leader || '主代理') + '…'}
                   disabled={controlsDisabled || !ready} />
-                <button className="dvp-primary" type="submit" disabled={controlsDisabled || !ready || !draft.trim()}>发送</button>
+                <button className="dvp-primary" type="submit" disabled={controlsDisabled || !ready || !draft.trim()}><Icon name="send" />{planning ? '生成分工' : '发送'}</button>
               </div>
               <div className="dvp-composer-actions">
+                <button type="button" aria-pressed={planning} disabled={controlsDisabled || !ready}
+                  onClick={planMode}><Icon name="plan" />团队协作</button>
                 <button type="button" disabled={controlsDisabled || !ready || !canRecord}
-                  onClick={() => void start()}>开始录音</button>
+                  onClick={() => void start()}><Icon name="mic" />开始录音</button>
                 {active.current && <button type="button" onClick={() => {
                   if (active.current) complete(active.current)
                   setNotice(phase === 'speaking' ? '已停止播报。' : '已取消任务。')
                 }}>{phase === 'speaking' ? '停止播报' : '取消任务'}</button>}
                 <button type="button" disabled={controlsDisabled || !ready || !continuousReady}
-                  onClick={() => void startListening()}>开始连续会话</button>
+                  onClick={() => { setPlanning(false); void startListening() }}><Icon name="voice" />开始连续会话</button>
+                {ready && catalog?.native && <span className="dvp-muted dvp-native-hint">DSH 工具可直接执行部分操作</span>}
                 {ready && muted && <span className="dvp-muted">语音合成未就绪，暂时只显示文字。</span>}
                 {ready && !canRecord && speech.asr !== 'off' && <span className="dvp-muted">语音识别未就绪，可直接打字。</span>}
                 {!ready && !loading && <span className="dvp-muted">模型未就绪，请在设置里检查。</span>}
@@ -483,9 +562,10 @@ export function VoiceConversation({ disabled, onActiveChange }: ConversationProp
             </form>
           )}
         </div>
+        </div>
       </div>
 
-      <SettingsDrawer open={settingsOpen} onClose={() => setSettingsOpen(false)}
+      <SettingsDrawer open={settingsOpen} openTeam={openTeam} onClose={() => setSettingsOpen(false)}
         speech={speech} availability={catalog?.speech} onSpeech={changeSpeech}
         onCredential={(value) => setCatalog((previous) => previous && ({ ...previous, speech: { ...previous.speech, ...value } }))}
         catalog={catalog} provider={provider} model={model}
@@ -497,6 +577,7 @@ export function VoiceConversation({ disabled, onActiveChange }: ConversationProp
         agent={catalog?.agent} onAgentSave={(prompt) => updateAgent('save', prompt)}
         workspaceDisabled={disabled || agentBusy || phase !== 'idle'}
         onWorkspaceChanged={() => {
+          void team.refresh()
           setProjectsOpen(false)
           setProgress([])
           setDraft('')

@@ -1,9 +1,10 @@
 import React, { useState } from 'react'
 import { WORK_PATH, type Interaction } from '../shared/contract'
+import { TEAM_PATH } from '../shared/team'
 import { describeError, getJson } from './panel-api'
 
-export function DshPrompt({ request, agentId, close }: {
-  request: Interaction; agentId: string; close(): void
+export function DshPrompt({ request, agentId, close, jobId }: {
+  request: Interaction; agentId: string; close(): void; jobId?: string
 }) {
   const [waiting, setWaiting] = useState(false)
   const [error, setError] = useState('')
@@ -15,9 +16,9 @@ export function DshPrompt({ request, agentId, close }: {
         custom: String(form.get('other' + i) ?? '').trim() || undefined,
       }))
       if (answers?.some(a => !a.custom && !a.selected.length)) throw new Error('请回答每个问题。')
-      await getJson(WORK_PATH, { method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-Voice-Pet-Request': 'work' },
-        body: JSON.stringify({ action: 'answer', nonce: request.nonce, agentId, decision, answers }),
+      await getJson(jobId ? TEAM_PATH : WORK_PATH, { method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Voice-Pet-Request': jobId ? 'team' : 'work' },
+        body: JSON.stringify({ action: 'answer', jobId, nonce: request.nonce, agentId, decision, answers }),
         signal: AbortSignal.timeout(8000) })
       close()
     } catch (e) { setError(describeError(e)) }

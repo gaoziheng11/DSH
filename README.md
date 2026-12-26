@@ -4,9 +4,26 @@
 
 仓库在 <https://github.com/xixizeze/DSH>，npm 包是 [`dsh-voice-pet`](https://www.npmjs.com/package/dsh-voice-pet)。
 
+## 主代理、协作分工和微信直连（本地版 0.16.0）
+
+打开「管理团队」为当前主代理添加子代理，设置名字、工作职责、人格和音色。说“让小微过来”，听到它应答后直接交代任务。接单后自动回到主代理。随时可以问“回复得怎么样了”，或打开「团队任务」查看结果和处理授权。
+
+点输入区「团队协作」，或说“团队协作，整理实验记录并制作组会 PPT”。主代理按成员职责生成分工草案。可以改派成员、修改要求、勾选前序结果，确认后才会运行。也可以直接说“让小码运行测试，然后让小文写报告”。问“团队进度”查看完成情况。微信回复始终单独处理。
+
+用“让小文记住，报告先写结论”保存子代理的专属记忆。打开「管理团队」可编辑笔记，也可在连接微信后选择关闭面板时继续检查未读。后台检查默认关闭，需要 DSH 和微信继续运行。
+
+登录 Windows 微信 4.x，保持聊天列表展开。在「团队任务」点「连接微信」，桌宠会优先使用无障碍控件，必要时用 Windows 中文 OCR 在本机识别未读预览。问“微信连上了吗”可以查状态，问“说了什么”可以听预览。核对收件人和草稿并点击确认才会尝试提交。已在微信 4.2.1.11 实机验证连接和未读计数，发送仅做过离线模拟。详细步骤、隐私和限制见[代理团队使用说明](docs/team.md)。
+
 ## 安装
 
-在 DSH 插件管理器里搜「语音桌宠」，或执行：
+本地版请先完全退出 DSH，在安装包所在目录用桌面版 CLI 执行以下命令。首次安装需要下载依赖。已安装上一版本并且依赖齐全时可加 `--offline`。
+
+~~~powershell
+$pluginPackage = (Resolve-Path -LiteralPath '.\dsh-voice-pet-0.16.0.tgz').Path
+dsh plugin --profile desktop add $pluginPackage --ignore-scripts
+~~~
+
+下列公共仓库命令用于安装上游版，可能覆盖本地的多代理和微信功能。
 
 ~~~powershell
 dsh plugin --profile desktop add dsh-voice-pet
@@ -41,7 +58,7 @@ dsh plugin --profile desktop add github:xixizeze/DSH
 - **公式**：行内 `$...$` 与块级 `$$...$$`，由 Temml 输出 MathML；
 - **链接**：`[文字](url)`、`<url>` 和裸 URL 都可在新标签页打开，只放行 http(s)/mailto；
 - **本地路径**：`E:\...`、`\\server\share`、`~/...`、`%USERPROFILE%\...` 会显示成可点的路径标签，点击在资源管理器中定位；允许范围限于用户主目录、桌宠数据目录、知识库目录和当前工作目录，越界会被拒绝；
-- 用户消息和桌宠回复之间有分隔线，便于区分。
+- 对话气泡左右分列。宽屏打开「团队任务」后，右栏可单独滚动，窄屏可随时收起。
 
 ## 多智能体、记忆与知识库（0.8）
 
@@ -51,7 +68,7 @@ dsh plugin --profile desktop add github:xixizeze/DSH
 
 ## 开发与安装
 
-需要 Node.js 22+、npm、Git、支持 `tarfile` 安全过滤的 Python 3.11+，以及用于联调的 DSH 桌面版。
+构建需要 Windows x64、系统 .NET Framework 编译器及 WinMetadata、Node.js 22+ 和 npm。运行微信离线测试需安装 Windows 简体中文 OCR。下载语音模型需要支持 `tarfile` 安全过滤的 Python 3.11+。
 
 ~~~powershell
 Set-Location E:\MyDIY\dsh_plg
@@ -62,7 +79,7 @@ npm run smoke:ui
 npm pack
 ~~~
 
-`npm pack` 生成 `dsh-voice-pet-0.13.1.tgz`。本机语音模型只需下载一次，保存在 DSH 数据目录。
+`npm pack` 生成 `dsh-voice-pet-0.16.0.tgz`。本机语音模型只需下载一次，保存在 DSH 数据目录。
 
 - 第一次读 TypeScript，按 [tree.md](tree.md) 的顺序看源码；
 - 安装、录音排查和定位错误，按 [开发手册](docs/development.md) 操作；
@@ -72,7 +89,7 @@ npm pack
 
 ## 版本与变更
 
-当前版本 **0.13.1**。逐版改动见 [开发手册的更新记录](docs/development.md)。
+本地版本 **0.16.0**。逐版改动见 [开发手册的更新记录](docs/development.md)。
 
 ## 许可证
 
