@@ -3,7 +3,8 @@ import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { fileURLToPath } from 'node:url'
-import { PET_IDS, PET_NAMES, XIAOLAN_POSES, type PetId, type PetView, type PetOverview } from '../shared/desktop-pet'
+import { PET_IDS, PET_NAMES, PET_IDLE_MINUTES, PET_IDLE_MODES, XIAOLAN_POSES,
+  type PetId, type PetView, type PetOverview } from '../shared/desktop-pet'
 import { pending, spokenKey, statusLabels } from '../shared/team'
 import { atomic, type AgentWorkspace, type LlmComplete } from './agent-workspace'
 import { acceptLocal, query, readJson, sendJson, type RouteHandler } from './http'
@@ -14,7 +15,7 @@ type Pipe = { write(data: Packet): void; close(): void }
 export type PetLauncher = (onEvent: (data: Packet) => void, onExit: () => void) => Pipe
 type Preferences = Omit<PetView, 'error' | 'running' | 'focusSeconds'> & { provider: string; x?: number; y?: number }
 const defaults: Preferences = { enabled: false, size: 148, calm: false, topmost: true, reminders: true,
-  provider: '', model: '', sleeping: false }
+  provider: '', model: '', sleeping: false, idleMode: 'keep', idleMinutes: 3 }
 const flags = ['enabled', 'calm', 'topmost', 'reminders', 'sleeping'] as const
 const validPosition = (n: unknown): n is number => typeof n === 'number' && Number.isFinite(n) && Math.abs(n) <= 100000
 const validName = (v: unknown): v is string => typeof v === 'string' && v.length <= 512 && !/[\r\n\0]/.test(v)
@@ -29,6 +30,14 @@ function withSettings(prior: Preferences, data: Packet) {
   if (data.size !== undefined) {
     if (typeof data.size !== 'number' || !Number.isInteger(data.size) || data.size < 100 || data.size > 220) throw Error()
     next.size = data.size
+  }
+  if (data.idleMode !== undefined) {
+    if (typeof data.idleMode !== 'string' || !Object.hasOwn(PET_IDLE_MODES, data.idleMode)) throw Error()
+    next.idleMode = data.idleMode as PetView['idleMode']
+  }
+  if (data.idleMinutes !== undefined) {
+    if (typeof data.idleMinutes !== 'number' || !PET_IDLE_MINUTES.includes(data.idleMinutes)) throw Error()
+    next.idleMinutes = data.idleMinutes
   }
   if (data.provider !== undefined || data.model !== undefined) {
     if (!validName(data.provider) || !validName(data.model) || !!data.provider !== !!data.model) throw Error()
@@ -152,9 +161,9 @@ class Companion {
   }
 
   update(leader: string, mood: string, focusSeconds: number) {
-    const { size, calm, topmost, sleeping, model, x, y } = this.prefs
+    const { size, calm, topmost, sleeping, idleMode, idleMinutes, model, x, y } = this.prefs
     const state = { type: 'state', petId: this.id, size, calm, topmost, sleeping, focusSeconds, model, mood,
-      leader, busy: !!this.turn }
+      leader, idleMode, idleMinutes, busy: !!this.turn }
     const serialized = JSON.stringify(state)
     if (serialized === this.lastState) return
     const first = this.lastState === undefined
@@ -303,6 +312,26 @@ export class DesktopPet {
     this.sync()
   }
 
+  isQuiet(): boolean {
+    const running = this.all.filter(pet => pet.started)
+    const now = this.clock()
+    return running.some(pet => pet.remaining(now) > 0) ||
+      (running.length > 0 && running.every(pet => pet.prefs.sleeping))
+  }
+
+  // Optional companion messages must never interrupt a task or displace an approval.
+  nudge(text: string): boolean {
+    if (!text.trim() || this.stopped || this.owner !== this.workspace.activeId || this.isQuiet() ||
+      (this.activity.until > this.clock() && this.activity.mood !== 'idle') ||
+      this.jobs.all.some(job => pending(job.status))) return false
+    const eligible = this.all.filter(pet => pet.started && pet.pipe && !pet.turn &&
+      pet.prefs.reminders && !pet.prefs.sleeping)
+    const speaker = eligible.find(pet => pet.id === this.selected) ?? eligible[0]
+    if (!speaker) return false
+    speaker.bubble(text.trim())
+    return true
+  }
+
   // Broadcast coarse status only. Job titles, private messages and microphone data
   // never enter the mood stream. Announce each change on at most one awake pet.
   sync() {
@@ -332,11 +361,11 @@ export class DesktopPet {
       this.activity.until = 0
       this.deferred = false
     }
-    const waiting = jobs.filter(j => j.status === 'waiting' || j.status === 'review')
+    const waiting = jobs.filter(j => j.status === 'waiting')
     const changed = jobs.filter(j => j.status !== this.statuses.get(j.id))
     this.statuses = statuses
     const attention = waiting.some(j => changed.includes(j))
-    const finished = changed.filter(j => ['done', 'failed', 'blocked', 'interrupted', 'submitted', 'uncertain'].includes(j.status))
+    const finished = changed.filter(j => ['done', 'failed', 'blocked', 'interrupted'].includes(j.status))
     const working = jobs.some(j => pending(j.status))
     const elapsed: Companion[] = []
     for (const pet of active) {
@@ -408,7 +437,7 @@ export class DesktopPet {
         const leader = this.workspace.active
         const system = [leader.persona, characters[pet.id].persona,
           '沿用主代理' + leader.name + '的人格，用自己的语气陪用户聊天。尊重用户的情绪，讨论正事时直接回答，少玩梗。优先用简短的纯文本，避免套话和频繁自称。',
-          '这里只能文字聊天，不能看屏幕、访问文件和微信、执行任务或代替用户授权。不要假装完成操作。用户可以单独发“开始专注”“结束专注”“团队进度”使用本地功能。',
+          '这里只能文字聊天，不能看屏幕、访问文件或私信、执行任务或代替用户授权。不要假装完成操作。用户可以单独发“开始专注”“结束专注”“团队进度”使用本地功能。',
           '本地时间为' + new Date(this.clock()).toLocaleString('zh-CN')].join('\n')
         text = (await this.complete({ provider, model, signal, maxTokens: 1100, system,
           user: JSON.stringify({ 最近聊天: pet.history, 当前消息: input }) })).trim().slice(0, 5000)

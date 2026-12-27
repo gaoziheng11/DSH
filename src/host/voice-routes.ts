@@ -2,13 +2,12 @@ import { NativeWork, workError, type Agents, type Runtime } from './native-work'
 import { createRevealRoute } from './reveal-route'
 import { AgentWorkspace, ContextBudgetError, type LlmComplete } from './agent-workspace'
 import { Team } from './team'
-import type { WeChatAdapter } from './wechat'
-import type { TrayServices } from './wechat-tray'
 import { TEAM_PATH } from '../shared/team'
-import { WeixinBot } from './weixin-bot'
-import { BOT_PATH } from '../shared/weixin-bot'
-import type { BotApi } from './ilink'
 import { DesktopPet, type PetLauncher } from './desktop-pet'
+import { Companion, type Observer } from './companion'
+import { COMPANION_PATH } from '../shared/companion'
+import { createTidyRoute } from './desktop-tidy'
+import { TIDY_PATH } from '../shared/desktop-tidy'
 import { PET_PATH } from '../shared/desktop-pet'
 import { createWorkspaceRoutes } from './workspace-routes'
 import { StreamingSpeech, writeEvent } from './streaming-output'
@@ -35,7 +34,7 @@ const failure = {
   tts: '回复已生成，本机语音合成失败。可以查看文字回复。',
 }
 
-export function createVoiceRoutes(llm: LlmService, credentials: () => CredentialStore | undefined, services: () => Agents | undefined = () => undefined, runtime: Runtime = {}, wechat?: WeChatAdapter, tray?: TrayServices, botApi?: BotApi, launchPet?: PetLauncher) {
+export function createVoiceRoutes(llm: LlmService, credentials: () => CredentialStore | undefined, services: () => Agents | undefined = () => undefined, runtime: Runtime = {}, launchPet?: PetLauncher, observer?: Observer) {
   const acceleration = new SpeechCuda()
   const speech = new SpeechProcess(acceleration)
   const recognizer = new SpeechProcess(acceleration)
@@ -45,11 +44,13 @@ export function createVoiceRoutes(llm: LlmService, credentials: () => Credential
   let currentTurn: { id: string; controller: AbortController } | undefined
   const workspace = new AgentWorkspace()
   const work = new NativeWork(workspace, services, runtime)
-  const complete: LlmComplete = async ({ provider, model, system, user, maxTokens, signal }) => {
+  const fastEfforts = new Map<string, string>()
+  const complete: LlmComplete = async ({ provider, model, system, user, maxTokens, signal, fast }) => {
+    const effort = fast && fastEfforts.get(JSON.stringify([provider, model]))
     let text = ''
     let blocks = ''
     for await (const chunk of llm.stream({
-      provider, model, system, maxTokens, signal,
+      provider, model, system, maxTokens, signal, ...(effort ? { reasoningEffort: effort } : {}),
       messages: [{ role: 'user', content: [{ type: 'text', text: user }] }],
     })) {
       signal.throwIfAborted()
@@ -60,8 +61,7 @@ export function createVoiceRoutes(llm: LlmService, credentials: () => Credential
     return text || blocks
   }
   workspace.connectLlm(complete)
-  const team = new Team(workspace, work, complete, wechat, tray)
-  const bot = new WeixinBot(workspace, team.jobs, complete, credentials, botApi)
+  const team = new Team(workspace, work, complete)
   const pet = new DesktopPet(workspace, team.jobs, complete, launchPet)
   let announcing: AbortController | undefined
   const agent = createAgent(llm, workspace)
@@ -69,8 +69,12 @@ export function createVoiceRoutes(llm: LlmService, credentials: () => Credential
   let cachedDraft: { key: string; at: number; answer: { reply: string; usedClock: boolean } } | undefined
   let busy = false
   let settingAgent = false
+  const companion = new Companion(workspace, complete,
+    () => busy || settingAgent || recognizing || !!announcing || work.busy() || pet.isQuiet(),
+    text => pet.nudge(text), validModel, observer)
+  team.onLeader = (text, route, signal) => companion.handle(text, route, signal)
   const management = createWorkspaceRoutes(workspace, () => work.busy() || busy || settingAgent || recognizing || online.active(),
-    (value) => { settingAgent = value; cachedDraft = undefined; if (!value) { team.sync(); bot.sync(); pet.sync() } })
+    (value) => { settingAgent = value; cachedDraft = undefined; if (!value) { team.sync(); pet.sync(); void companion.sync() } })
 
   const teamRoute = team.routeHandler(async (text, data) => {
     if (busy || settingAgent || announcing || !isLocalVoice(data.localVoice) || !isCloudVoice(data.cloudVoice))
@@ -165,7 +169,13 @@ export function createVoiceRoutes(llm: LlmService, credentials: () => Credential
 
   async function reasoningOptions(provider: string, model: string, signal: AbortSignal): Promise<ReasoningOptions> {
     const info = await llm.resolveModelInfo?.(provider, model, signal)
-    return info?.reasoning ?? { efforts: [] }
+    const options = info?.reasoning ?? { efforts: [] }
+    // Reuse advertised capabilities. Don't add another model lookup to every turn.
+    const fast = ['off', 'none', 'minimal', 'low'].find(id => options.efforts.some(e => e.id === id))
+    const key = JSON.stringify([provider, model])
+    if (fast) fastEfforts.set(key, fast)
+    else fastEfforts.delete(key)
+    return options
   }
 
   const reasoning: RouteHandler = async (request, response) => {
@@ -326,14 +336,16 @@ export function createVoiceRoutes(llm: LlmService, credentials: () => Credential
         sendJson(response, 412, { error: '该消息已提交，请勿重复发送。' })
         return
       }
+      const briefing = () => team.jobs.briefing() + (!draft && !workId ? companion.briefing() : '')
       const nativeReply = async () => work.reply(bound?.id, workspace.activeId, turnId, result.transcript,
         { provider, model, ...(reasoningEffort ? { reasoningEffort } : {}) }, signal, event => {
           if (!streaming && event.type === 'interaction') throw new Error('当前请求不支持交互。')
           if (streaming && !response.destroyed && !signal.aborted) response.write(JSON.stringify(event) + '\n')
-        }, team.jobs.briefing())
+        }, briefing())
       // Only final user utterances can route work. Do not speculate with a private assignment.
       const aside = !workId && !draft ? await team.handle(result.transcript, turnId,
-        { provider, model, reasoningEffort }, params.get('continuous') || undefined) : undefined
+        { provider, model, reasoningEffort }, params.get('continuous') || undefined, signal, projectId) : undefined
+      signal.throwIfAborted()
       if (aside) {
         result.id = turnId
         result.aside = { speaker: aside.speaker, sleeping: aside.sleeping }
@@ -410,11 +422,11 @@ export function createVoiceRoutes(llm: LlmService, credentials: () => Credential
           await writeEvent(response, { type: 'text', delta }, signal)
           if (!draft) await output!.push(delta)
         }
-        const reuse = !draft && cachedDraft?.key === draftKey && Date.now() - cachedDraft.at < 15_000 ? cachedDraft.answer : undefined
+        const reuse = !draft && !companion.briefing() && cachedDraft?.key === draftKey && Date.now() - cachedDraft.at < 15_000 ? cachedDraft.answer : undefined
         if (native && !localAnswer) {
           localAnswer = { reply: draft ? '' : await nativeReply(), usedClock: false }
         }
-        const answer = localAnswer ?? reuse ?? await agent.reply(provider, model, result.transcript, signal, reasoningEffort, emit, team.jobs.briefing())
+        const answer = localAnswer ?? reuse ?? await agent.reply(provider, model, result.transcript, signal, reasoningEffort, emit, briefing())
         if (localAnswer || reuse) await emit((localAnswer ?? reuse)!.reply)
         if (draft && !native && !workspace.active.team && !answer.usedClock) cachedDraft = { key: draftKey, at: Date.now(), answer }
         result.reply = answer.reply
@@ -437,7 +449,7 @@ export function createVoiceRoutes(llm: LlmService, credentials: () => Credential
       stage = 'llm'
       if (native && !localAnswer) localAnswer = { reply: await nativeReply(), usedClock: false }
       const answer = localAnswer ?? await agent.reply(provider, model, result.transcript, signal, reasoningEffort,
-        async (delta) => { partialReply += delta }, team.jobs.briefing())
+        async (delta) => { partialReply += delta }, briefing())
       result.reply = answer.reply
       result.usedClock = answer.usedClock
       stage = 'tts'
@@ -578,11 +590,11 @@ export function createVoiceRoutes(llm: LlmService, credentials: () => Credential
         sendJson(response, 400, { error: 'Agent 设置格式无效。' })
         return
       }
-      if (body.action === 'reset') { await agent.reset(); team.reset(); pet.clear() }
+      if (body.action === 'reset') { await agent.reset(); team.reset(); pet.clear(); companion.forgetScreen() }
       else if (body.action === 'save' && 'persona' in body && typeof body.persona === 'string'
         && body.persona.length <= MAX_PERSONA_CHARS) {
         await agent.save(body.persona.trim())
-        pet.clear()
+        pet.clear(); companion.forgetScreen()
       } else {
         sendJson(response, 400, { error: '人格提示词过长或操作无效。' })
         return
@@ -634,7 +646,8 @@ export function createVoiceRoutes(llm: LlmService, credentials: () => Credential
   return {
     routes: [
       { path: TEAM_PATH, handler: teamRoute },
-      { path: BOT_PATH, handler: bot.route },
+      { path: COMPANION_PATH, handler: companion.route },
+      { path: TIDY_PATH, handler: createTidyRoute(workspace) },
       { path: PET_PATH, handler: pet.route },
       { path: WORK_PATH, handler: work.route(() => busy || settingAgent) },
       { path: REVEAL_PATH, handler: createRevealRoute(workspace, work) },
@@ -652,8 +665,8 @@ export function createVoiceRoutes(llm: LlmService, credentials: () => Credential
     ],
     dispose() {
       lifecycle.abort()
+      companion.dispose()
       pet.dispose()
-      bot.dispose()
       team.dispose()
       speech.stop()
       recognizer.stop()

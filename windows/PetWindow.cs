@@ -328,13 +328,13 @@ namespace DshPet {
                 return;
             }
             if (until > 0 && now >= until) Dismiss();
-            var doze = !chatting && focus == 0 && !busy && mood == "idle" && now - lastTouch > 180000;
+            string leisure = LeisurePose(now);
             // Occasionally break the idle pose without interrupting with a bubble.
             long idle = now - lastTouch;
-            bool play = !calm && !chatting && mood == "idle" && idle > 15000 && (idle + slot * 8500) % 43000 < 2450;
+            bool play = !calm && CanRelax() && idle > 15000 && (idle + slot * 8500) % 43000 < 2450;
             var trickPose = petId == "deepseek" && (idle / 43000) % 2 == 1 ? "turn" : signature;
             var expression = dragging ? "drag" : sleeping ? "sleep" : busy ? "thinking" :
-                flash != "" ? flash : doze ? "sleep" :
+                flash != "" ? flash : leisure != null ? leisure :
                 chatting && now < replyUntil ? replyMood :
                 chatting && petId == "deepseek" && input.Text.Length > 0 && mood == "idle" ? "listening" :
                 focus > 0 && mood == "idle" ? "focus" : play ? trickPose : mood;
@@ -375,6 +375,7 @@ namespace DshPet {
                     size = Clamp(Value(data, "size", size), 100, 220);
                     Topmost = Value(data, "topmost", Topmost);
                     calm = Value(data, "calm", calm);
+                    SetLeisure(Value(data, "idleMode", idleMode), Value(data, "idleMinutes", idleMinutes));
                     sleeping = Value(data, "sleeping", sleeping);
                     focus = Value(data, "focusSeconds", focus);
                     busy = Value(data, "busy", busy);

@@ -1,21 +1,21 @@
 import React, { useEffect, useState } from 'react'
 import { HEALTH_PATH, PANEL_ID, type AgentState, type HostHealth, type ModelCatalog, type SpeechAvailability, type SpeechPreferences } from '../shared/contract'
 import { AgentSettings } from './AgentSettings'
+import { CompanionPanel, type useCompanion } from './Companion'
 import { DesktopPetSettings, type useDesktopPet } from './DesktopPet'
-import { WeixinBot } from './WeixinBot'
 import { SpeechSettings } from './SpeechSettings'
 import { WorkspacePanel } from './WorkspacePanel'
 import { checkMicrophone, playTestTone } from './audio-check'
 
-type TabId = 'voice' | 'pet' | 'model' | 'agent' | 'team' | 'bot' | 'memory' | 'knowledge' | 'context' | 'paths' | 'device'
+type TabId = 'voice' | 'companion' | 'pet' | 'model' | 'agent' | 'team' | 'memory' | 'knowledge' | 'context' | 'paths' | 'device'
 
 const tabs: { id: TabId; label: string }[] = [
   { id: 'voice', label: '语音设置' },
+  { id: 'companion', label: '陪伴模式' },
   { id: 'pet', label: '桌面挂件' },
   { id: 'model', label: '模型与思考等级' },
   { id: 'agent', label: '智能体与人格' },
   { id: 'team', label: '代理团队' },
-  { id: 'bot', label: '微信机器人' },
   { id: 'memory', label: '会话记忆与画像' },
   { id: 'knowledge', label: '知识库' },
   { id: 'context', label: '上下文' },
@@ -24,6 +24,7 @@ const tabs: { id: TabId; label: string }[] = [
 ]
 
 export interface SettingsDrawerProps {
+  companion: ReturnType<typeof useCompanion>
   pet: ReturnType<typeof useDesktopPet>
   initialTab?: TabId
   open: boolean
@@ -97,6 +98,8 @@ export function SettingsDrawer(props: SettingsDrawerProps) {
               onChange={props.onSpeech} onCredential={props.onCredential} />
           </>}
 
+          {tab === 'companion' && <CompanionPanel key={props.catalog?.agentId} control={props.companion} disabled={props.workspaceDisabled} />}
+
           {tab === 'pet' && <DesktopPetSettings pet={props.pet} />}
 
           {tab === 'model' && <>
@@ -136,10 +139,6 @@ export function SettingsDrawer(props: SettingsDrawerProps) {
             <WorkspacePanel tab="team" disabled={props.workspaceDisabled} provider={props.provider}
               model={props.model} onChanged={props.onWorkspaceChanged} />
           </>}
-
-          {tab === 'bot' && (props.catalog?.agentId ?
-            <WeixinBot catalog={props.catalog} provider={props.provider} model={props.model} key={props.catalog.agentId} />
-            : <p className="dvp-muted">请先检查 DSH 模型和主代理是否已就绪。</p>)}
 
           {tab === 'memory' && <>
             <h3>会话记忆与画像</h3>

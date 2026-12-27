@@ -67,9 +67,10 @@ namespace DshPet {
                 Check(Xiaolan.Pose("idle", 3.2, true) == "idle" && Xiaolan.Pose("turn", 1.0, true) == "hello",
                     "Reduced motion must suppress automatic pose changes");
             }
+            moods.Add("game");
             foreach (var mood in moods) for (int frame = 0; frame < 48; frame++) {
                 art.Pose(mood, Math.Sin(frame), Math.Cos(frame), false);
-                art.FreezeFrame(frame * .179);
+                art.FreezeFrame(frame * (mood == "game" ? .227 : .179));
                 art.UpdateLayout();
                 bitmap.Clear();
                 bitmap.Render(art);
@@ -81,7 +82,7 @@ namespace DshPet {
                     if (alpha > 8 && (i % n == 0 || i % n == n - 1 || i / n == 0 || i / n == n - 1))
                         throw new Exception(id + " " + mood + " clipped frame " + frame + " at " + (i % n) + "," + (i / n));
                 }
-                Check(opaque > 1200, "Missing art on " + id + "/" + mood);
+                Check(opaque > (mood == "game" ? 760 : 1200), "Missing art on " + id + "/" + mood);
             }
             Console.WriteLine(id + " passed " + moods.Count * 48 + " frames at 100 px.");
         }
@@ -96,6 +97,11 @@ namespace DshPet {
                     art.Pose(id == "deepseek" ? "hello" : "idle", -.16, -.08, false);
                     art.FreezeFrame(.55);
                     Render(art, "desktop-pet-" + id + ".png", 1);
+                    if (args.Length == 1 && args[0] == "--test") {
+                        art.Pose("game", 0, 0, false);
+                        art.FreezeFrame(5.6);
+                        Render(art, "pet-game-" + id + ".png", 1);
+                    }
                 }
                 if (args.Length == 1 && args[0] == "--test") {
                     foreach (var id in ids) CheckFrames(id);
@@ -224,6 +230,32 @@ namespace DshPet {
                 && Canvas.GetTop(bubble) + bubble.ActualHeight <= Canvas.GetTop(handle) + 1, "Wrapped bubble clipped");
             receive(new { type = "state", focusSeconds = 0 });
             PetFixtures.Check(timerBadge.Visibility == Visibility.Collapsed && events.Count == 0, "Focus cleanup");
+            Dismiss();
+            PetFixtures.Check(idleMode == "keep" && LeisurePose(lastTouch+180001) == "sleep", "Legacy doze changed");
+            SetGame(true);
+            PetFixtures.Check(LeisurePose(clock.ElapsedMilliseconds) == "game" &&
+                LeisurePose(gameUntil) == null, "One-shot game did not finish");
+            SetGame(false);
+            PetFixtures.Check(gameUntil == 0, "Stopping an expired game restarted it");
+            SetGame(true);
+            receive(new { type = "state", focusSeconds = 20 });
+            PetFixtures.Check(gameUntil == 0 && !CanRelax(), "Focus did not interrupt game");
+            receive(new { type = "state", focusSeconds = 0, idleMode = "nap", idleMinutes = 1 });
+            PetFixtures.Check(idleMinutes == 1 && AwayPose(60001,true) == "sleep" && !sleeping &&
+                AwayPose(60002,false) == null, "Automatic nap did not wake on new input");
+            receive(new { type = "state", idleMode = "play" });
+            PetFixtures.Check(AwayPose(61000,true) == "game" && AwayPose(61000+PetArt.GameDuration,true) == "idle"
+                && AwayPose(nextRound,true) == "game" && AwayPose(nextRound+1,false) == null, "Play/rest cycle");
+            receive(new { type = "state", calm = true });
+            SetGame(true);
+            PetFixtures.Check(AwayPose(61000,true) == null && gameUntil == 0, "Calm mode animated");
+            receive(new { type = "state", idleMode = "auto" });
+            PetFixtures.Check(AwayPose(62000,true) == "sleep", "Calm auto should nap");
+            receive(new { type = "state", calm = false, sleeping = true });
+            SetGame(true);
+            PetFixtures.Check(sleeping && gameUntil == 0 && !CanRelax(), "Game overrode manual sleep");
+            receive(new { type = "state", sleeping = false, mood = "working" });
+            PetFixtures.Check(!CanRelax() && events.Count == 0, "Game interrupted work or sent input data");
         }
     }
 }

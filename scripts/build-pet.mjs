@@ -20,7 +20,7 @@ function compile(test) {
     ...(test
       ? ['/target:exe', '/main:DshPet.PetFixtures', join(root, 'scripts/PetFixtures.cs')]
       : ['/target:winexe', '/main:DshPet.PetHost']),
-    ...['PetHost', 'PetWindow', 'PetChat', 'PetArt', 'CatArt', 'PenguinArt', 'DeepSeekArt'].map(name => join(root, 'windows', name + '.cs')),
+    ...['PetHost', 'PetWindow', 'PetChat', 'PetArt', 'PetLeisure', 'CatArt', 'PenguinArt', 'DeepSeekArt'].map(name => join(root, 'windows', name + '.cs')),
   ], options)
   return output
 }

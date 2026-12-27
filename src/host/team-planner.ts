@@ -56,8 +56,7 @@ export class TeamPlanner {
 
   private eligible() {
     const native = this.work.available()
-    return (this.workspace.active.team?.members ?? []).filter(m => m.kind !== 'wechat' &&
-      (native || m.kind === 'writing' || m.kind === 'custom'))
+    return (this.workspace.active.team?.members ?? []).filter(m => native || m.kind === 'writing' || m.kind === 'custom')
   }
 
   get view() {
@@ -80,10 +79,10 @@ export class TeamPlanner {
     if (!goal || goal.length > 2000) return '请在“团队协作”后说出目标，最多 2000 字。'
     const members = this.eligible()
     if (named?.some(step => !members.some(m => m.id === step.memberId)))
-      return '微信请单独派工。没有 DSH 原生工具时，只能安排文稿或自定义成员参与协作。'
+      return '没有 DSH 原生工具时，只能安排文稿或自定义成员参与协作。'
     if (named && (named.length > MAX_STEPS || named.some(s => s.input.length > 1200)))
       return '一组协作最多六步，每步最多 1200 字，请分两次安排。'
-    if (!members.length) return this.work.available() ? '请先在管理团队里添加微信以外的成员。'
+    if (!members.length) return this.work.available() ? '请先在管理团队里添加成员。'
       : '当前只支持文字协作，请先添加文稿或自定义子代理。'
     const owner = this.workspace.activeId
     const roster = JSON.stringify(members)
@@ -107,7 +106,7 @@ export class TeamPlanner {
       const output = await this.complete({
         ...route, signal, maxTokens: 2000,
         system: '你是任务规划员。只输出 JSON 对象，不执行任务。格式 {"steps":[{"member":"成员名","input":"独立可执行的完整任务","after":[]}]}。' +
-          '只按用户目标，从给定成员中选合适人选，不必用全，最多六步。不得扩大范围、对外发送、处理微信或代替用户授权。' +
+          '只按用户目标，从给定成员中选合适人选，不必用全，最多六步。不得扩大范围、对外发送、读取私信或代替用户授权。' +
           'after 是需要读取结果的前序步骤编号数组，从 1 开始。无依赖可并行，每人同时只能做一件事。' +
           '不要并行修改同一文件。每步写清交付物和检查方法，最后一步负责整合需要的前序产出。' +
           (view.cwd ? '' : '只能生成文字，不能调用工具、浏览或创建文件。'),

@@ -1,3 +1,4 @@
+import { companionStyles } from './companion-styles'
 import { desktopPetStyles } from './desktop-pet-styles'
 
 export const styles = `
@@ -117,7 +118,7 @@ export const styles = `
 .dvp-summary { white-space: pre-wrap; word-break: break-word; max-height: 250px; overflow: auto; font-size: 12px; }
 .dvp-workspace .dvp-small-actions select { width: auto; max-width: 220px; }
 
-/* 微信式对话布局 */
+/* 对话布局 */
 .dvp { overflow: hidden; }
 .dvp-shell { display: flex; flex-direction: column; height: 100%; min-height: 0; max-width:1380px; padding: 20px clamp(12px, 2.5cqw, 36px); }
 .dvp-chat-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; margin-bottom: 12px; }
@@ -134,13 +135,12 @@ export const styles = `
 .dvp-team-line button[data-attention="true"] { background:var(--primary); color:var(--primary-ink); }
 .dvp-team-who { color:var(--teal); font-size:13px; }
 .dvp-team-body:not([hidden]) { display:grid; gap:14px; padding:16px; grid-template-columns:minmax(0,1fr); align-content:start; background:var(--paper); }
-.dvp-wechat { display:grid; gap:7px; border-top:1px solid var(--line); padding-top:10px; overflow-wrap:anywhere; min-width:0; }
 .dvp-team-body button { max-width:100%; overflow-wrap:anywhere; white-space:normal; }
 .dvp-team-job { display:grid; grid-template-columns:minmax(0,1fr); gap:6px; padding:13px; overflow-wrap:anywhere; min-width:0; }
 .dvp-team-job .dvp-work { max-height:none; }
-.dvp-team-review { padding:12px; background:var(--inset); border-radius:10px; display:grid; gap:6px; }
-.dvp-team .dvp-team-plain, .dvp-bubble.dvp-team-plain { white-space:pre-wrap; overflow-wrap:anywhere; }
-.dvp-team-editor { font-size:13px; }
+.dvp-bubble.dvp-team-plain { white-space:pre-wrap; overflow-wrap:anywhere; }
+.dvp-team-editor { min-width:0; font-size:13px; overflow-wrap:anywhere; }
+.dvp-team-editor button { max-width:100%; overflow-wrap:anywhere; }
 .dvp-team-editor textarea { min-height:64px; }
 .dvp-work { max-height: 42%; overflow: auto; overflow-wrap: anywhere; display: grid; gap: 7px; padding: 12px 16px; background: var(--inset); border-bottom: 1px solid var(--line); font-size: 13px; }
 .dvp-work .dvp-composer-row { align-items: center; flex-wrap: wrap; }
@@ -239,21 +239,7 @@ export const styles = `
 .dvp-vtabs button[aria-pressed="true"] { background: var(--inset); color: var(--teal); font-weight: 700; }
 .dvp-vtab-content { flex: 1; min-width: 0; overflow: auto; padding: 16px; display: grid; gap: 10px; align-content: start; }
 .dvp-vtab-content h3 { font-size: 14px; font-weight: 720; }
-.dvp-bot, .dvp-bot-box, .dvp-bot form { min-width:0; display:grid; grid-template-columns:minmax(0,1fr); gap:10px;
-  overflow-wrap:anywhere; font-size:13px; line-height:1.65; }
-.dvp-bot h3 { margin:0; }
-.dvp-bot b { border-radius:15px; font-size:12px; color:var(--muted); background:var(--inset); padding:3px 10px; }
-.dvp-bot b[data-online=true] { background:var(--ok-bg); color:var(--ok); }
-.dvp-bot-box { border:1px solid var(--line); padding:14px; border-radius:14px; background:var(--paper); }
-.dvp-bot-box button { justify-self:start; max-width:100%; }
-.dvp .dvp-bot-box button.dvp-primary { min-width:0; padding:9px 18px; }
-.dvp-bot-box img { justify-self:center; max-width:100%; image-rendering:pixelated; border-radius:8px; }
-.dvp-bot-toggle { display:flex; gap:8px; font-weight:700; align-items:center; cursor:pointer; }
-.dvp .dvp-bot-toggle input { width:17px; height:17px; min-height:0; margin:0; accent-color:var(--primary); }
-.dvp-bot dl { display:grid; grid-template-columns:auto minmax(0,1fr); margin:0; gap:6px 12px; }
-.dvp-bot dt { color:var(--teal); font-weight:600; }
-.dvp-bot dd { margin:0; }
-@media (max-width:440px) { .dvp-vtabs { max-width:104px; } .dvp-vtab-content { padding:10px; } .dvp-bot-box { padding:9px; } }
+@media (max-width:440px) { .dvp-vtabs { max-width:104px; } .dvp-vtab-content { padding:10px; } }
 .dvp-checks { list-style: none; padding: 0; margin: 0; display: grid; gap: 8px; }
 .dvp-checks li { display: flex; gap: 10px; align-items: center; }
 @media (max-width: 640px) { .dvp-drawer-panel { width: 100%; } .dvp-vtabs { width: 120px; } }
@@ -299,35 +285,22 @@ export const styles = `
 .dvp-panel-title small,.dvp-team-job small { color:var(--muted); font-size:12px; }
 .dvp-members { margin:0; gap:6px; }
 .dvp-members button { font-size:12px; font-weight:550; }
-.dvp-wechat { border-top:0; padding:0; }
-.dvp-wechat .dvp-team-line strong { color:var(--ok); }
-.dvp-wechat .dvp-team-line > span { flex:1 0 100%; order:3; }
-.dvp-wechat .dvp-team-line button { margin-left:auto; }
-.dvp-tray-settings { display:grid; gap:9px; background:var(--inset); border-radius:12px; padding:14px; }
-.dvp-tray-settings .dvp-muted { margin:0 0 4px 23px; line-height:1.6; }
-.dvp-receivers { display:flex; flex-wrap:wrap; gap:6px; font-size:11px; color:var(--muted); }
-.dvp-receivers span { padding:4px 7px; border-radius:6px; background:var(--inset); }
-.dvp-receivers [data-ready=true] { color:var(--ok); background:var(--ok-bg); }
-.dvp-receive-actions { margin:3px 0; }
-.dvp .dvp-receive-actions button { font-size:12px; padding:6px 9px; color:var(--teal); }
+.dvp-team-hint { line-height:1.6; overflow-wrap:anywhere; }
+.dvp-team-hint .dvp-icon { color:var(--teal); }
+.dvp-routing { display:grid; gap:6px; background:var(--inset); border-radius:12px; padding:14px; line-height:1.6; }
+.dvp-routing .dvp-toggle { font-weight:700; cursor:pointer; }
 .dvp-job-title { line-height:1.55; }
-.dvp-team-job,.dvp-batch,.dvp-plan,.dvp-wechat,.dvp-notes {
+.dvp-team-job,.dvp-batch,.dvp-plan,.dvp-notes {
   border:1px solid var(--line); background:var(--card); border-radius:14px; padding:13px; overflow-wrap:anywhere;
 }
 .dvp-team-job .dvp-team-line:empty { display:none; }
 .dvp-team-job .dvp-team-line button { color:var(--teal); font-size:12px; }
 .dvp-team-job .dvp-team-line button.dvp-primary { color:var(--primary-ink); }
 .dvp-state { color:var(--teal); background:var(--tag); margin-left:auto; border-radius:6px; font-size:11px; padding:4px 8px; }
-.dvp-team-job:is([data-status=review],[data-status=waiting]) { border-color:color-mix(in srgb,var(--amber) 40%, var(--line)); }
-.dvp-team-job:is([data-status=review],[data-status=waiting]) .dvp-state,.dvp-warning { color:var(--amber); background:var(--warn-bg); }
-.dvp-team-job:is([data-status=done],[data-status=submitted]) .dvp-state { color:var(--ok); background:var(--ok-bg); }
-.dvp-team-job:is([data-status=blocked],[data-status=failed],[data-status=uncertain]) .dvp-state { color:var(--alert); background:var(--alert-bg); }
-.dvp-team-review { margin-top:5px; grid-template-columns:minmax(0,1fr); }
-.dvp-team-review .dvp-team-plain { padding:10px 12px; background:var(--card); border-radius:10px; line-height:1.6; }
-.dvp-team-review .dvp-team-line > span { flex-basis:100%; }
-.dvp-team-review .dvp-team-line strong { flex:1; }
-.dvp .dvp-team-review .dvp-team-line > button:not(.dvp-primary) { padding:4px 7px; font-size:11px; }
-.dvp .dvp-team-review .dvp-primary { padding:9px; width:100%; }
+.dvp-team-job[data-status=waiting] { border-color:color-mix(in srgb,var(--amber) 40%, var(--line)); }
+.dvp-team-job[data-status=waiting] .dvp-state,.dvp-warning { color:var(--amber); background:var(--warn-bg); }
+.dvp-team-job[data-status=done] .dvp-state { color:var(--ok); background:var(--ok-bg); }
+.dvp-team-job:is([data-status=blocked],[data-status=failed]) .dvp-state { color:var(--alert); background:var(--alert-bg); }
 .dvp-filters { display:flex; gap:4px; }
 .dvp-filters button { background:transparent; color:var(--muted); font-size:12px; border:0; padding:6px 10px; }
 .dvp-batch,.dvp-plan,.dvp-plan-step,.dvp-notes { display:grid; gap:10px; grid-template-columns:minmax(0,1fr); }
@@ -345,7 +318,7 @@ export const styles = `
 .dvp .dvp-add-step { color:var(--teal); border-style:dashed; }
 .dvp-notes { background:var(--paper); }
 .dvp-team-editor h3 { border-top:1px solid var(--line); padding-top:16px; }
-.dvp-team-editor form { gap:14px; }
+.dvp-team-editor form { gap:14px; grid-template-columns:minmax(0,1fr); }
 .dvp-welcome { display:grid; justify-items:center; gap:12px; margin:auto; text-align:center; padding:16px 0 36px; }
 .dvp-pet { width:clamp(142px,21cqw,222px); color:var(--primary); }
 .dvp-welcome h2 { font-size:clamp(19px,2.35cqw,27px); font-weight:720; letter-spacing:.015em; }
@@ -405,4 +378,5 @@ export const styles = `
   .dvp-composer-actions .dvp-icon,.dvp-logo { display:none; }
 }
 ${desktopPetStyles}
+${companionStyles}
 `

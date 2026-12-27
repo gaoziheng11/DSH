@@ -5,8 +5,7 @@ import { acceptLocal, query, readJson, sendJson, type RouteHandler } from './htt
 import { MAX_NOTES, pending, specialties, spokenKey, type JobStatus, type Member, type TeamView } from '../shared/team'
 import { describeJob, describePlan, TeamJobs } from './team-jobs'
 import { namedSteps, TeamPlanner } from './team-planner'
-import { WeChatInbox, type WeChatAdapter } from './wechat'
-import type { TrayServices } from './wechat-tray'
+import { boundedReply, decideIntent } from './team-intent'
 
 interface LocalAnswer {
   reply: string
@@ -17,162 +16,159 @@ interface LocalAnswer {
 type Announce = (text: string, data: Record<string, unknown>) => Promise<string>
 
 const nicknames: Record<string, RegExp> = {
-  wechat: /微信|回消息|回复消息/, web: /检索|网页|上网|搜索/, code: /编程|程序|代码|开发/,
+  web: /检索|网页|上网|搜索/, code: /编程|程序|代码|开发/,
   slides: /幻灯片|演示文稿|ppt/, writing: /文稿|写作|写文章/,
 }
 const generic = /^(?:子代[理里]|子智能体|分代理|子助手|小助手)$/
 const toMain = /^(?:请|帮我)?(?:回到|返回|切回|换回|回去找|叫回|让)?(?:主代[理里]|总代[理里]|主助手|主智能体)(?:回来|过来|唤醒|在吗|接着聊|继续聊天)?$/
-const readMessage = /^(?:读一下|读读|念一下|念念|读出|播报|看看|看一下|告诉我)?(?:他|她|对方|微信|消息|来信|刚才|新|最新|这条|的|里)*(?:说了?什么|说的什么|发了?什么|说啥了?|啥内容|什么内容|写了?什么|内容|微信消息|微信来信|有新消息吗|有消息吗)(?:呢|啊|呀|吗)?$/
 
 export class Team {
   readonly jobs: TeamJobs
+  onLeader?: (text: string, route: Selection, signal: AbortSignal) => Promise<string | undefined>
   private owner = ''
-  private enabled = false
-  private inbox: WeChatInbox
   private talking?: string
+  private previous?: string
   private choosing = false
   private awakeSession?: string
   private lastWakeWord = ''
-  private target?: string
   private announced = new Set<string>()
   private planner: TeamPlanner
-  private background: ReturnType<typeof setInterval>
-  private lastWeChat = 0
   private recent = new Set<string>()
+  private offer?: { text: string; member: Member; scope: string; expires: number }
+  private conversationScope = ''
+  private conversation: { question: string; reply: string }[] = []
 
-  constructor(private workspace: AgentWorkspace, work: NativeWork, complete: LlmComplete, private adapter?: WeChatAdapter, private tray?: TrayServices) {
-    this.inbox = new WeChatInbox(adapter)
+  constructor(private workspace: AgentWorkspace, work: NativeWork, private complete: LlmComplete) {
     this.jobs = new TeamJobs(workspace, work, complete)
     this.planner = new TeamPlanner(workspace, work, complete, this.jobs)
-    // The host outlives the panel. Previous installations stay panel-only until opted in.
-    this.background = setInterval(() => {
-      if (!this.workspace.active?.team?.background || !this.leader.team?.wechat) return
-      this.sync()
-      const inbox = this.inbox
-      void inbox.poll()?.then(() => {
-        if (this.inbox === inbox && this.owner === this.workspace.activeId) this.jobs.expireReviews(inbox.messages)
-      })
-    }, 6500)
-    this.background.unref()
   }
 
   private get leader() { return this.workspace.active }
   private get members() { return this.leader.team?.members ?? [] }
   private get speaker() { return this.members.find(m => m.id === this.talking) }
   private get wakeWord() { return this.leader.team?.wakeWord ?? '' }
+  private get semantic() { return this.leader.team?.semanticRouting !== false }
 
   sync() {
-    const enabled = !!this.leader.team?.wechat
-    const tray = enabled && !!this.leader.team?.tray
-    const notifications = tray && !!this.leader.team?.notifications
-    if (this.owner !== this.leader.id || enabled !== this.enabled || tray !== !!this.inbox.tray
-        || notifications !== !!this.inbox.tray?.enabled) {
-      if (this.owner !== this.leader.id) {
-        this.planner.clear()
-        this.jobs.notice = undefined
-        this.announced.clear()
-      }
-      const lastWindow = enabled && this.owner === this.leader.id ? this.inbox.lastWindow : undefined
-      this.inbox.close()
-      this.inbox = new WeChatInbox(this.adapter, { tray, notifications, lastWindow }, this.tray)
+    if (this.owner !== this.leader.id) {
+      this.planner.clear()
+      this.jobs.notice = undefined
+      this.announced.clear()
       this.owner = this.leader.id
-      this.enabled = enabled
       this.reset()
-      this.lastWeChat = 0
     }
     if (this.lastWakeWord !== this.wakeWord) {
-      this.awakeSession = undefined
+      this.reset()
       this.lastWakeWord = this.wakeWord
     }
-    if (!this.speaker) this.talking = undefined
-    this.jobs.expireReviews(this.inbox.messages)
+    if (this.talking && !this.speaker) this.focus()
+    if (this.offer && (!this.semantic || this.offer.member !== this.speaker)) this.offer.expires = 0
+  }
+
+  private focus(member?: Member) {
+    if (this.talking !== member?.id) {
+      if (this.speaker) this.previous = this.talking
+      this.conversation = []
+      this.conversationScope = ''
+    }
+    this.talking = member?.id
+    this.choosing = false
+    this.offer = undefined
   }
 
   reset() {
-    this.talking = this.target = this.awakeSession = undefined
-    this.choosing = false
+    this.focus()
+    this.previous = this.awakeSession = undefined
   }
 
   view(): TeamView {
     this.sync()
-    if (this.enabled) void this.inbox.poll()
-    const unread = this.inbox.messages.find(m => m.id === this.inbox.unread)
     const plan = this.planner.view
     const ready = plan?.steps ? { id: 'plan-' + plan.id, text: plan.warning ? '需要你在团队任务里手动分工。'
       : '已拟好 ' + plan.steps.length + ' 步分工，请在团队任务里核对。' } : undefined
-    const tray = this.inbox.tray
-    const hint = tray?.hint
-    const wechat = hint ? { id: hint, text: '微信可能有新消息，暂时看不到预览。' }
-      : unread ? { id: unread.id, text: '微信有新消息，' + unread.from + '发来的。' } : undefined
     const waiting = this.jobs.all.find(j => j.status === 'waiting')
     const prompt = waiting && { id: waiting.id + '-' + waiting.updated, text: waiting.name + '需要你在团队任务里操作。' }
-    const notice = [wechat, prompt, ready, this.jobs.notice].find(item => item && !this.announced.has(item.id))
+    const notice = [prompt, ready, this.jobs.notice].find(item => item && !this.announced.has(item.id))
     return {
       owner: this.owner, leader: this.leader.name, speaker: this.speaker?.name, wakeWord: this.wakeWord,
       members: this.members.map(({ id, name, kind }) => ({ id, name, kind })),
-      jobs: this.jobs.view(), wechat: this.enabled,
-      plan, background: !!this.leader.team?.background,
-      connection: this.enabled ? this.inbox.connection : undefined,
-      tray: !!tray, notifications: !!tray?.enabled, signal: tray?.state, access: tray?.access, hint,
-      source: this.enabled ? this.inbox.mode : undefined,
-      inbox: this.inbox.messages.map(({ id, from }) => ({ id, from })),
-      notice: this.speaker ? undefined : notice ?? wechat,
-      error: this.workspace.error || undefined,
+      jobs: this.jobs.view(), plan, semanticRouting: this.semantic,
+      notice: this.speaker ? undefined : notice, error: this.workspace.error || undefined,
     }
-  }
-
-  private select(key: string): Member | undefined {
-    const exact = this.members.find(m => spokenKey(m.name) === key)
-    if (exact) return exact
-    if (generic.test(key)) {
-      if (this.inbox.current && (this.inbox.unread || Date.now() - this.lastWeChat < 180000)) {
-        const wx = this.members.filter(m => m.kind === 'wechat')
-        if (wx.length === 1) return wx[0]
-      }
-      return this.members.length === 1 ? this.members[0] : undefined
-    }
-    const matches = this.members.filter(m => nicknames[m.kind]?.test(key))
-    return matches.length === 1 ? matches[0] : undefined
   }
 
   private answer(reply: string, member?: Member): LocalAnswer {
     return { reply, speaker: member?.name ?? this.leader.name, member }
   }
 
-  private summon(key: string) {
-    const member = this.select(key)
+  private back() {
+    this.focus()
+    return this.answer('我在，咱们接着聊。')
+  }
+
+  private summon(member?: Member) {
     if (!member) {
       this.choosing = !!this.members.length
       return this.answer(this.choosing ? '想叫哪位？' + this.members.map(m => m.name).join('、') + '。'
-        : '请先在设置里的代理团队添加子代理。')
+        : '请先在设置里的代理团队添加子代理。', this.speaker)
     }
-    this.choosing = false
-    this.talking = member.id
-    this.target = member.kind === 'wechat' ? this.inbox.current?.id : undefined
+    const again = this.previous === member.id && !this.speaker
+    const here = this.speaker === member
+    this.focus(member)
     const job = this.jobs.all.find(j => j.memberId === member.id && pending(j.status))
-    return this.answer('我是' + member.name + '。' + (job ? describeJob(job) : '我在，请说。'), member)
+    if (job) return this.answer('我在。' + describeJob(job), member)
+    const greeting = {
+      web: '今天想查点什么？', code: '想一起看看哪段代码？',
+      writing: '想聊聊怎么写，还是一起改稿？', slides: '这次要讲什么主题？', custom: '我在听，你说。',
+    }
+    if (here) return this.answer(member.name + '还在听，你接着说。', member)
+    if (again) return this.answer('是我，' + member.name + '。咱们接着聊。', member)
+    return this.answer('我是' + member.name + '。' + greeting[member.kind], member)
   }
 
-  private read(id?: string) {
-    if (!id) return this.answer(this.enabled ? this.inbox.connection : '请在团队任务里点击连接微信。', this.speaker)
-    const msg = this.inbox.choose(id)
-    this.lastWeChat = Date.now()
-    if (this.speaker?.kind === 'wechat') this.target = msg.id
-    return this.answer(msg.from + '说，' + msg.text, this.speaker)
+  private teamProgress() {
+    const draft = this.planner.view
+    if (draft) return this.answer(draft.warning ?? (draft.steps ? '分工已拟好，正在等你确认，还没执行。' : '正在拆分任务。'))
+    const active = this.jobs.all.filter(j => pending(j.status))
+    const plan = active.find(j => j.plan)?.plan ?? (!active.length ? this.jobs.all.find(j => j.plan)?.plan : undefined)
+    if (plan) {
+      const summary = describePlan(this.jobs.all.filter(j => j.plan?.id === plan.id))
+      return this.answer(summary + active.filter(j => j.plan?.id !== plan.id).slice(0, 4).map(describeJob).join(''))
+    }
+    if (active.length) return this.progress()
+    return this.answer(this.jobs.all.slice(0, 4).map(describeJob).join('') || '还没有协作任务。')
   }
 
-  private async restore(background: boolean) {
-    if (!this.enabled) throw new Error('请先连接微信。')
-    const inbox = this.inbox
-    const status = await inbox.restore(background)
-    if (inbox !== this.inbox || this.owner !== this.workspace.activeId) throw new Error('主代理已切换，请重新选择。')
-    this.jobs.expireReviews(inbox.messages)
-    return status
+  private progress(member?: Member) {
+    const rank = (s: JobStatus) => s === 'queued' ? 1 : pending(s) ? 0 : 2
+    const matches = this.jobs.all.filter(j => !member || j.memberId === member.id)
+      .sort((a, b) => rank(a.status) - rank(b.status) || b.updated - a.updated)
+    const jobs = member ? matches.slice(0, 1)
+      : matches.filter((j, i) => matches.findIndex(x => x.memberId === j.memberId) === i).slice(0, 5)
+    return this.answer(jobs.map(describeJob).join('') || '没有查到相关任务。', this.speaker)
+  }
+
+  // Casual questions stay with the selected speaker. This path has no native tools
+  // and its short conversation is discarded on every handoff.
+  private async talk(member: Member, text: string, route: Selection, parent: AbortSignal) {
+    try {
+      const reply = (await boundedReply(this.complete, { ...route, signal: parent, maxTokens: 700,
+        system: '你是子代理' + member.name + '。' + member.persona + '\n职责：' + member.duty +
+          '\n当前是简短的口头交流。只回答当句，不执行工作或声称已经派工。不能使用工具，不代替用户授权。',
+        user: JSON.stringify({ 最近交流: this.conversation, 本句: text }),
+      }, 25_000)).trim()
+      parent.throwIfAborted()
+      if (!reply) throw new Error()
+      this.conversation = [...this.conversation.slice(-2), { question: text.slice(0, 600), reply: reply.slice(0, 600) }]
+      return this.answer(reply, member)
+    } catch {
+      parent.throwIfAborted()
+      return this.answer('暂时没能回答，刚才没有启动任务。', member)
+    }
   }
 
   private async assign(member: Member, input: string, id: string, route: Selection) {
-    const msg = member.kind === 'wechat' ? this.inbox.messages.find(m => m.id === this.target) : undefined
-    const note = member.kind !== 'wechat' && input.match(/^(?:请)?记住[：:，,\s]*(.+)$/s)?.[1].trim()
+    const note = input.match(/^(?:请)?记住[：:，,\s]*(.+)$/s)?.[1].trim()
     let reply: string
     if (note) {
       const notes = [member.notes, note].filter(Boolean).join('\n')
@@ -184,17 +180,16 @@ export class Team {
           reply = '我记住了，可以在管理团队里修改。'
         } catch { reply = '暂时无法保存，请等手头任务结束后再试。' }
       }
-    } else reply = await this.jobs.start(member, input, id, route, msg)
-    this.talking = this.target = undefined
-    this.choosing = false
+    } else reply = await this.jobs.start(member, input, id, route)
+    this.focus()
     return this.answer(reply, member)
   }
 
-  async handle(text: string, id: string, route: Selection, continuous?: string): Promise<LocalAnswer | undefined> {
+  async handle(text: string, id: string, route: Selection, continuous?: string, signal = new AbortController().signal, projectId?: string | null): Promise<LocalAnswer | undefined> {
     this.sync()
     const key = spokenKey(text)
     if (id && (this.recent.has(id) || this.jobs.all.some(j => j.id === id || j.plan?.id === id))) return this.answer('这条消息已经处理过了。')
-    const reply = await this.route(text, key, id || randomUUID(), route, continuous)
+    const reply = await this.route(text, key, id || randomUUID(), route, continuous, signal, projectId)
     if (reply && id) {
       this.recent.add(id)
       if (this.recent.size > 256) this.recent.delete(this.recent.values().next().value!)
@@ -202,7 +197,7 @@ export class Team {
     return reply
   }
 
-  private async route(text: string, key: string, id: string, route: Selection, continuous?: string): Promise<LocalAnswer | undefined> {
+  private async route(text: string, key: string, id: string, route: Selection, continuous: string | undefined, signal: AbortSignal, projectId?: string | null): Promise<LocalAnswer | undefined> {
     if (this.wakeWord ? key === spokenKey(this.wakeWord) : /^(唤醒主代理|主代理唤醒)$/.test(key)) {
       this.reset()
       this.awakeSession = continuous
@@ -215,110 +210,146 @@ export class Team {
         return { ...this.answer('好的，需要时叫我。'), sleeping: true }
       }
     }
-    if (toMain.test(key) || ((this.speaker || this.choosing) && /^(?:回去吧|退下吧|没事了|不用了|取消|算了)$/.test(key))) {
-      this.choosing = false
-      this.talking = this.target = undefined
-      return this.answer('我在，咱们接着聊。')
+    const current = this.speaker
+    if (!current && !this.choosing && this.onLeader) {
+      const local = await this.onLeader(text, route, signal)
+      if (local !== undefined) return this.answer(local)
     }
+    // Profile edits mutate members in place. Compare values, not object identity,
+    // before carrying chat or a pending task across turns.
+    const scopeFor = (m?: Member) => JSON.stringify([this.owner, route.provider, route.model, projectId, continuous,
+      m?.id, m?.name, m?.kind, m?.duty, m?.persona, m?.notes, m?.recallLast])
+    const scope = scopeFor(current)
+    if (scope !== this.conversationScope) {
+      this.conversationScope = scope
+      this.conversation = []
+    }
+    const offer = this.offer
+    this.offer = undefined
+    const quoted = /^[“"‘'「『《].+[”"’'」』》][。！？.!?]*$/s.test(text)
+    const negative = /^(?:请|你|麻烦你)?(?:别|先别|不要|不想|不必|不用|不需要|先不|暂时不|无需)(?:再|把|去|让|执行|叫|切|换|派|交|找|请|动|召唤|安排|启动|转|开始|改|写|做)|(?:先别|先不要|暂时不要|别再|不要再|暂时不做|不需要做)/.test(key)
+    const question = /[?？]|(?:的意思是什么|是什么意思|是指什么|多久|多长时间|可行吗|怎么样|怎么做|能不能|吗|行不行|好不好)[。！!?？]*$/.test(text)
+    // spokenKey strips quotes. They must never turn a quotation into a command.
+    if (quoted && (this.members.length || this.jobs.all.length)) return this.answer('我把这句当作引用，没有执行操作。', current)
+    if (this.members.length && negative && (current || this.choosing || /代理|助手|同事|过来|切换|任务/.test(key)
+      || this.members.some(m => key.includes(spokenKey(m.name))))) return this.answer('好的，保持现在的对话，不派新任务。', current)
+    if (offer && !question && /^(?:好[的啊呀吧]?|是[的啊]?|嗯+|行|没错|可以|确认|就这么办|交给你[了吧]?|开始吧?|你来吧|对[的啊]?)$/.test(key)) {
+      if (current !== offer.member || scope !== offer.scope || Date.now() >= offer.expires)
+        return this.answer('刚才的交接已失效，请重新说一下要做的事。', current)
+      return this.assign(current, offer.text, id, route)
+    }
+    if (toMain.test(key) || (current && key === spokenKey(this.leader.name)) || ((current || this.choosing) && /^(?:回去吧|退下吧|没事了|不用了|取消|算了|先不用了|不必了)$/.test(key)))
+      return this.back()
     if (/^(?:现在)?(?:有哪些子代理|叫谁来|团队都有谁|子代理都有谁|有哪些分代理)$/.test(key)) {
       return this.answer(this.members.map(m => m.name + '负责' + (m.kind === 'custom' ? m.duty.slice(0, 30) : specialties[m.kind].label)).join('。')
         || '还没有子代理，可以在设置里添加。')
     }
-    if (/^(?:查看|查询|汇报|看看)?(?:团队|协作|分工)(?:任务)?(?:的)?(?:进度|进展|状态|怎么样了|到哪了)(?:如何|怎么样了?)?$/.test(key)) {
-      const draft = this.planner.view
-      if (draft) return this.answer(draft.warning ?? (draft.steps ? '分工已拟好，正在等你确认，还没执行。' : '正在拆分任务。'))
-      const plan = this.jobs.all.find(j => j.plan && pending(j.status))?.plan ?? this.jobs.all.find(j => j.plan)?.plan
-      if (plan) return this.answer(describePlan(this.jobs.all.filter(j => j.plan?.id === plan.id)))
-      return this.answer(this.jobs.all.slice(0, 4).map(describeJob).join('') || '还没有协作任务。')
-    }
+    if (/^(?:查看|查询|汇报|看看)?(?:团队|协作|分工)(?:任务)?(?:的)?(?:进度|进展|状态|怎么样了|到哪了)(?:如何|怎么样了?)?$/.test(key))
+      return this.teamProgress()
     const plan = text.trim().match(/^(?:请|帮我|请帮我)?(?:团队协作|团队分工|让团队协作|安排团队协作|让团队一起|分工完成|\/plan\b)[：:，,\s]*([\s\S]*)$/i)
     const goal = plan?.[1].trim() ?? text.trim()
     const steps = namedSteps(goal, this.members)
     if (plan || steps) {
-      this.talking = this.target = undefined
-      this.choosing = false
+      this.focus()
       this.jobs.notice = undefined
       return this.answer(await this.planner.propose(goal, id, route, steps))
     }
-    if (/^(?:请|帮我)?(?:连接微信|微信(?:连上了?吗|连接了吗|连接状态|连着吗|连接得怎么样了?|有没有新?消息|有多少条?未读消息))(?:呢|啊)?$/.test(key)) {
-      if (this.enabled) await this.inbox.poll()
-      return this.answer(this.enabled ? this.inbox.connection : '请在团队任务里点击连接微信。', this.speaker)
+
+    // Keep explicit controls local. Only a literally identified task can be cancelled.
+    const members = [...this.members].sort((a, b) => b.name.length - a.name.length)
+    const byName = (name: string) => members.find(m => spokenKey(m.name) === name)
+    const cancel = key.match(/^(?:请|帮我)?(?:取消|停止|终止|撤销)(.{0,28}?)(?:的)?(?:任务|工作|派工)$/)
+    if (cancel && !question) {
+      const target = cancel[1] ? byName(cancel[1]) : current
+      if (cancel[1] && !target) return this.answer('没有确定要取消哪一项，请在团队任务里选择。', current)
+      const jobs = this.jobs.all.filter(j => pending(j.status) && (!target || target.id === j.memberId))
+      if (jobs.length !== 1) return this.answer(jobs.length ? '有多项任务，请在团队任务里选择要取消的步骤。' : '没有可取消的任务。')
+      this.jobs.cancel(jobs[0])
+      return this.answer('已取消' + jobs[0].name + '的任务，已执行的操作不会撤销。')
     }
-    if (/^(?:请|帮我|请帮我)?(?:(?:展开|打开|还原)微信(?:核对|查看|消息)?|(?:把|将)?微信放(?:到|在)后台(?:监听|检查)?|(?:在)?后台(?:核对|查看|检查|打开)微信(?:消息)?)$/.test(key)) {
-      try { return this.answer(await this.restore(key.includes('后台')), this.speaker) }
-      catch (error) { return this.answer(error instanceof Error ? error.message : '微信窗口暂不可用。', this.speaker) }
+    const progress = key.match(/^(?:查看|看看|查询|汇报)?(.{0,26}?)(?:的)?(?:任务|工作)?(?:进度|进展|到哪了|到哪一步了?|怎么样了?|如何了?|咋样了?|做好了?吗|好了吗|完成了?吗|结束了?吗|在忙什么|在做什么|在干什么|安排了什么|什么任务|任务状态|汇报工作)(?:如何|怎么样了?|呢|啊|呀|了没)?$/)
+    if (progress) {
+      const target = byName(progress[1])
+      if (target || (!progress[1] && this.jobs.all.length)) return this.progress(target ?? current)
     }
-    if (/^(?:确认发送|发送吧?|发吧|直接发|发出去)$/.test(key) &&
-      (this.enabled || this.speaker?.kind === 'wechat' || this.jobs.all.some(j => j.status === 'review')))
-      return this.answer('请在团队面板核对收件人和草稿，点击确认发送。', this.speaker)
-    const named = [...this.members].sort((a, b) => b.name.length - a.name.length).find(m => key.includes(spokenKey(m.name)))
-    const progress = /(?:进度|进展|到哪了|到哪一步了?|怎么样了?|如何了?|咋样了?|做好了?吗|好了吗|完成了?吗|结束了?吗|发出去了吗|发送了?吗|回复了?吗|回了?吗|在忙什么|在做什么|在干什么|安排了什么|什么任务|任务状态|汇报工作)(?:呢|啊|呀|了没)?$/.test(key)
-    const cancel = /^(?:请|帮我)?(?:取消|停止|终止|撤销).{0,24}(?:任务|工作|回复|派工)$/.test(key)
-    if ((progress || cancel) && key.length <= 52 && (this.jobs.all.length || named || /子代理|任务|微信|回复/.test(key))) {
-      const member = named ?? this.speaker
-      const matches = this.jobs.all.filter(j => member ? j.memberId === member.id
-        : /微信|回复|发出去|发送|回了吗/.test(key) ? j.kind === 'wechat' : true)
-      if (cancel) {
-        const canCancel = matches.filter(j => pending(j.status) && j.status !== 'sending')
-        if (canCancel.length !== 1) return this.answer(canCancel.length ? '有多项任务，请在团队任务里选择要取消的步骤。' : '没有可取消的任务。')
-        this.jobs.cancel(canCancel[0])
-        return this.answer('已取消' + canCancel[0].name + '的任务，已执行的操作不会撤销。')
+    if (!members.length && !generic.test(key) && !/子代[理里]|分代理|子助手|子智能体/.test(key)) return
+    const bare = byName(key)
+    if (bare) return this.summon(bare)
+    const call = key.match(/^(?:请|帮我|麻烦你)?(?:把|让|请|叫|召唤|喊)?(.{1,26}?)(?:叫过来|过来一下|过来|来一下|出来|接听|上来|叫来|接管|在吗)(?:吧|一下)?$/)
+      ?? key.match(/^(?:请|帮我)?(?:叫|找|召唤|切换到|切到|换成|转到)(.{1,26})$/)
+    const target = call?.[1] ?? key
+    const called = call && byName(target)
+    if (called) return this.summon(called)
+    if (generic.test(target)) return this.summon(members.length === 1 ? members[0] : undefined)
+    if (!members.length) return
+    if ((current || this.choosing) && /^(?:不要|不用|先别|别|先不|等一下|等等|不需要)(?:了|吧|执行|开始|动|做)?$/.test(key))
+      return this.answer('好的，我先不动。', current)
+
+    // An unambiguous direct assignment keeps the old one-turn workflow. Do not
+    // mistake a conversational handoff or a quoted question for a tool request.
+    const direct = text.trim().match(/^(?:请|帮我)?(?:让|交给|请)\s*(.*)$/s)?.[1]
+    const named = direct && members.find(m => direct.startsWith(m.name))
+    const indirect = question || negative || /^(?:如果|假如|比如|举例|听说|要是|我说的是)|(?:聊一聊|聊聊|聊两句|先不用|不用做|别写|别做|不要|别改|不必|不用了|先等等|先不做|先停|暂缓|先放放)/.test(key)
+    if (named && direct && !indirect) {
+      const input = direct.slice(named.name.length).replace(/^[，,：:\s]*(?:帮我|去|来)?[，,：:\s]*/, '')
+      if (!spokenKey(input)) return this.summon(named)
+      if (/^(?:记住|运行|执行|检查|核对|测试|修复|编写|写|修改|整理|生成|搜索|查找|检索|查一下|打开|制作|撰写|总结|分析|翻译|做一|准备|完成|润色|校对)/.test(input)) {
+        this.focus(named)
+        return this.assign(named, input, id, route)
       }
-      const rank = (s: JobStatus) => s === 'queued' ? 1 : pending(s) ? 0 : 2
-      matches.sort((a, b) => rank(a.status) - rank(b.status) || b.updated - a.updated)
-      const jobs = member || /微信|回复|发出去|发送|回了吗/.test(key) ? matches.slice(0, 1) :
-        matches.filter((j, i) => matches.findIndex(x => x.memberId === j.memberId) === i).slice(0, 5)
-      return this.answer(jobs.map(describeJob).join('') || '没有查到相关任务。', this.speaker)
     }
-
-    const who = /^(?:刚才|刚刚|微信|消息|这条|是)*谁(?:给我)?发(?:来)?的?(?:微信|消息)?(?:呢|啊|呀)?$/.test(key)
-    if ((this.enabled || /微信/.test(key)) && (who || readMessage.test(key) || /^(?:微信|他|她|对方)?(?:刚才)?说了什么(?:呢|啊)?$/.test(key))) {
-      if (this.enabled) await this.inbox.poll()
-      if (this.inbox.tray?.hint)
-        return this.answer('只收到了微信提醒，暂时看不到是谁或具体内容。可以说“后台查看微信”。', this.speaker)
-      const id = this.inbox.unread ?? this.inbox.current?.id
-      if (!id && this.inbox.messages.length) return this.answer('请在团队任务里选择要看的微信消息。', this.speaker)
-      if (who && id) {
-        const msg = this.inbox.choose(id)
-        this.lastWeChat = Date.now()
-        if (this.speaker?.kind === 'wechat') this.target = msg.id
-        return this.answer('是' + msg.from + '发来的。', this.speaker)
-      }
-      return this.read(id)
-    }
-    const senders = this.inbox.messages.filter(m => spokenKey(m.from) && key === spokenKey(m.from) + '说了什么')
-    if (senders.length > 1) return this.answer('有同名联系人，请在微信里核对。', this.speaker)
-    if (senders.length) return this.read(senders[0].id)
-
-    const call = key.match(/^(?:请|帮我|麻烦你)?(?:把|让|请|叫|召唤|切换到|转到|换成|喊)?(.{1,26}?)(?:过来|来一下|出来|接听|上来|叫过来|叫来|接管|在吗|过来一下)(?:吧|一下)?$/)
-    if (call && (this.select(call[1]) || generic.test(call[1]) || /代理|助手|智能体/.test(call[1]) || /^(请|帮我)?(让|叫|喊|召唤)/.test(key)))
-      return this.summon(call[1])
-    if (this.choosing || this.members.some(m => spokenKey(m.name) === key) || generic.test(key)) return this.summon(key)
-    if (/^(请|帮我)?(叫|找|召唤|切换到|换成|转到)/.test(key) && named) return this.summon(spokenKey(named.name))
-
-    // A one-sentence handoff must start with an explicit routing verb and the full name.
-    for (const member of [...this.members].sort((a, b) => b.name.length - a.name.length)) {
-      const match = text.trim().match(/^(?:请|帮我)?(?:让|交给|请)\s*(.*)$/s)
-      if (!match?.[1].startsWith(member.name)) continue
-      const input = match[1].slice(member.name.length).replace(/^[，,：:\s]*(?:帮我|去|来)?[，,：:\s]*/, '')
-      if (!input) return this.summon(spokenKey(member.name))
-      this.summon(spokenKey(member.name))
-      return this.assign(member, input, id, route)
-    }
-    const current = this.speaker
     if (current) {
-      if (/^(?:你好|在吗|你是谁|你能做什么|你负责什么)$/.test(key)) return this.answer('我是' + current.name + '。' + current.duty.slice(0, 100), current)
-      if (/^(?:不要|不用|先别|别|先不|等一下|等等)/.test(key)) return this.answer('好的，我先不动。', current)
-      if (current.kind !== 'wechat' && /微信|回复他|回复她/.test(key)) return this.answer('请叫微信子代理来处理这条消息。', current)
-      return this.assign(current, text, id, route)
+      if (/^(?:你好|在吗|你是谁|你能做什么|你负责什么)$/.test(key))
+        return this.answer('我是' + current.name + '。' + current.duty.slice(0, 100), current)
+      if (/^(?:请)?记住[：:，,\s]*.+$/s.test(text)) return this.assign(current, text, id, route)
     }
-    if (/^(?:请|帮我|请帮我|你帮我|给我)?(?:回(?:复)?(?:一下|一条|个)?微信|微信回(?:复)?|发微信)/.test(key)
-        || (this.enabled && /^(?:请|帮我)?(?:就|直接|原样)?(?:回复?[他她]|回一下|回复消息)/.test(key))) {
-      if (this.inbox.tray?.hint) return this.answer('当前只有提醒，请先说“后台查看微信”，再选择要回复的消息。')
-      const wx = this.members.filter(m => m.kind === 'wechat')
-      if (wx.length !== 1) return this.answer(wx.length ? '请点名一位微信子代理。' : '请先添加一位负责微信回复的子代理。')
-      this.summon(spokenKey(wx[0].name))
-      return this.assign(wx[0], text, id, route)
+
+    if (!this.semantic && indirect && (current || named)) return this.answer('好的，先不派任务。', current)
+    const previous = members.find(m => m.id === this.previous)
+    const decision = this.semantic ? await decideIntent(this.complete, route, text, {
+      leader: this.leader.name, members, current, previous, choosing: this.choosing, jobs: this.jobs.all,
+    }, signal) : undefined
+    signal.throwIfAborted()
+    if (decision) {
+      const { intent, member } = decision
+      if (intent === 'main') return this.back()
+      if (intent === 'clarify') return this.summon()
+      if (intent === 'progress') return this.progress(member)
+      if (intent === 'summon') return this.summon(member)
+      if (intent === 'consult' && member) {
+        this.focus(member)
+        this.conversationScope = scopeFor(member)
+        return this.talk(member, text, route, signal)
+      }
+      if (intent === 'assign' && member) {
+        // Model output can select a speaker, never supply task text or authorize
+        // a new recipient to start work. Only forward the user's actual utterance.
+        if (current === member && !indirect && !this.choosing) return this.assign(member, text, id, route)
+        this.focus(member)
+        this.offer = { member, text, scope: scopeFor(member), expires: Date.now() + 90_000 }
+        return this.answer('我是' + member.name + '。刚才这件事交给我做吗？', member)
+      }
+      this.choosing = false
+      return current ? this.talk(current, text, route, signal) : undefined
+    }
+
+    // Local fallback when semantic selection is disabled, unavailable or too slow.
+    if ((call && !negative) || this.choosing) {
+      const matches = members.filter(m => nicknames[m.kind]?.test(target))
+      if (matches.length === 1) return this.summon(matches[0])
+      if (this.choosing || /代理|助手|智能体/.test(target) || matches.length) return this.summon()
+    }
+    if (named && direct && !indirect) {
+      const input = direct.slice(named.name.length).replace(/^[，,：:\s]+/, '')
+      if (!this.semantic) {
+        this.focus(named)
+        return this.assign(named, input, id, route)
+      }
+      return this.summon(named)
+    }
+    if (current) {
+      if (this.semantic) return this.answer('我没听准你的意思。想交代任务可以说“让' + current.name + '”再加具体工作。', current)
+      return this.assign(current, text, id, route)
     }
     return undefined
   }
@@ -348,18 +379,8 @@ export class Team {
           if (this.announced.size > 100) this.announced.delete(this.announced.values().next().value!)
           return sendJson(res, 200, { audio })
         }
-        if (body?.action === 'restore') return sendJson(res, 200, { status: await this.restore(body.background === true) })
-        if (body?.action === 'authorize-notifications' && this.inbox.tray?.enabled) {
-          await this.inbox.tray.authorize()
-          return sendJson(res, 200, {})
-        }
-        if (body?.action === 'dismiss-hint' && this.inbox.tray && this.inbox.tray.hint === body.id) {
-          this.inbox.tray.clearHint()
-          return sendJson(res, 200, {})
-        }
-        if (body?.action === 'read' && typeof body.id === 'string') return sendJson(res, 200, { text: this.read(body.id).reply })
         if (!body) throw new Error('团队请求无效。')
-        return sendJson(res, 200, await this.jobs.action(body, this.inbox))
+        return sendJson(res, 200, await this.jobs.action(body))
       } catch (error) {
         sendJson(res, 400, { error: error instanceof Error ? error.message : '团队操作失败。' })
       }
@@ -367,9 +388,7 @@ export class Team {
   }
 
   dispose() {
-    clearInterval(this.background)
     this.planner.clear()
-    this.inbox.close()
     this.jobs.dispose()
   }
 }

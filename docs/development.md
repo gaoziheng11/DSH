@@ -1,5 +1,35 @@
 # 开发手册
 
+## 0.21.0 陪伴模式、桌宠休闲与快捷方式整理
+
+### 陪伴与单次读屏
+
+- 在语音桌宠顶部「陪伴」或「设置 → 陪伴模式」进入。主代理各自保存选项，初始关闭。`src/shared/companion.ts` 定义设置、活动、日汇总与预览，客户端入口为 `src/client/Companion.tsx`。宿主逻辑见 `src/host/companion.ts` 和 `src/host/activity.ts`。开启后由 DSH 宿主按 30、60、180 或 300 秒间隔查看，收起面板后仍可运行。
+- 定时查询使用 `glance.exe apps` 取得前台应用名与距上次输入的时长。额外勾选后台应用时用 `apps-background`，只列出符合条件的后台窗口所对应的应用名，去重后最多 12 项。两个模式均不读取窗口标题或图像。温和、活泼提示在本机生成，支持面板和桌宠提醒。可选本地活动记录只按日期保存最近 7 天的类别和估计时长。主代理对话共享需单独开启，共享范围限于类别与时长。
+- `ActivityLog` 仅累计同一天相邻两次有效采样之间的时长，两次采样必须属于同一应用和类别，间隔不超过设定周期的 1.5 倍。休眠、长时间空闲和受保护窗口造成的缺口不补记。温和与活泼提示分别至少间隔 30 和 10 分钟，触发条件包括连续工作、频繁切换窗口和结束空闲。
+- 单次读屏用 `glance.exe read`。从陪伴页发起后有 3 秒切换窗口。只对前台窗口客户区调用 `PrintWindow`，在内存中用 Windows OCR 识别，正文最多返回 1600 个字符。无法捕获时不截取整个桌面补偿。受保护应用、敏感标题或正文、锁屏以及识别途中切换窗口均会触发跳过。过滤无法识别所有隐私信息，用户仍需核对预览。预览 2 分钟后过期。
+- 用户可以将预览文字交给已选模型解读，解读请求不提供工具。对话读屏和对话自动解读是两个独立选项，默认都关闭。开启自动解读后，口令触发的读屏可能把识别文字传给模型。使用云端合成时，语音提供商也会收到播报内容。常用口令包括“帮我看看屏幕”“我现在在做什么”“今天的活动小结”“暂停陪伴”“关闭陪伴”。
+- `scripts/build-glance.mjs` 使用 Windows x64 系统的 .NET Framework 编译器和 `System32/WinMetadata`，产物是 `dist/glance.exe`。OCR 依赖本机 Windows 语言组件，优先简体中文。此助手没有微信收发、通知监听或窗口控制功能。
+
+### 桌宠空闲行为
+
+`src/shared/desktop-pet.ts` 定义每只桌宠的 `idleMode` 和 `idleMinutes`。默认 `keep` 沿用旧行为，不为此检测系统空闲时长。设为 `nap`、`play` 或 `auto` 可选等待 1、3、5、10 或 15 分钟。`windows/PetLeisure.cs` 在挂件进程中通过 `GetLastInputInfo` 仅计算空闲时长，不记录键鼠内容。恢复操作结束自动休闲，临时打盹不写入用户手动休息偏好。聊天、专注、工作和拖动优先于小游戏。右键可手动玩一局接星星，减少动效时暂停游戏。
+
+### 桌面快捷方式
+
+- 只有用户点击预览按钮才枚举个人桌面。面板向 `POST /voice-pet/v1/desktop-tidy` 请求 `preview`，携带当前主代理和 `group` 或 `restore`。宿主按快捷方式名称给出分组，最多 256 项。预览不移动文件。确认请求只提交本次预览的一次性编号和所选下标，不接收客户端指定的路径。编号绑定主代理，3 分钟到期。
+- `src/host/desktop-tidy.ts` 调用系统 Windows PowerShell 获取用户桌面目录。移动前核对目录、文件标识、时间和大小，排除目录联接、链接及同名目标。固定脚本通过标准输入接收数据，以 `File.Move` 移动 `.lnk` 和 `.url`，不打开或执行目标。锚点下的 `desktop-tidy-<主代理编号>.json` 保存撤销所需的名称与元数据。撤销同样要求预览和确认，保留空分组文件夹。
+
+### 离线验证
+
+运行 `npm run check` 和 `npm run smoke:ui`，打包后运行 `npm run smoke:package`。读屏测试使用虚构窗口和内存中绘制的文字样本。系统没有 OCR 语言时可验证降级路径，不能据此判定真实窗口可读。整理测试必须传入模拟桌面定位函数，避免读取或移动真实桌面文件。测试入口见下方命令表。
+
+## 0.20.0 团队语义切换
+
+- `team-intent.ts` 使用当前模型，根据姓名、职责、接话人和任务状态区分召唤、直接咨询、返回主代理、进度、派工、澄清与闲聊。指令不带工具。判定结果须符合 JSON 结构，目标名只接受本团队成员。低于 0.8 的切换置信度会触发澄清，4.5 秒未得到有效判定则回退到本地处理。
+- `team.ts` 保留唤醒、点名、明确派工、协作计划与取消等本地操作。推断跨成员派工须确认后才使用原文。模型、工作区、连续会话或成员资料变化会使上一次确认失效。语义判断只处理正式输入，取消本轮也会中断判断。详细例句见[团队使用说明](team.md)。
+- 微信相关版本记录仅说明历史实现。本版已移除 iLink、窗口读取、通知监听、后台轮询与主动发送，构建不再依赖 WinMetadata、OCR 或二维码库。`agent-workspace.ts` 将相关旧数据隔离为持久化字段 `retiredWechat`，对运行时成员、工作任务和前端不可见。
+
 ## 0.19.1 小澜表情与互动
 
 - 小澜的桌面形象、聊天头像、快捷按钮和设置卡片使用同一套 24 张本地透明 PNG。其它两只仍由 WPF 绘制。图鉴按需获取图片，切换预览不会开关桌宠或发送聊天内容。
@@ -222,16 +252,18 @@ npm run smoke -- --speech
 | `npm ci` | 按锁文件安装开发依赖和 sherpa-onnx 原生运行时 |
 | `npm run setup:models` | 下载约 310 MB 的两个官方模型归档，逐个验证 SHA-256 后解包到 `%USERPROFILE%\.dsh\dsh-voice-pet\models`。执行需要 Python 和 curl，模型安装后可重复运行 |
 | `npm run typecheck` | 检查 TypeScript |
-| `npm run build` | 生成宿主、前端、语音与知识库工作进程、麦克风模块和微信连接程序 |
-| `npm run smoke:team` | 模拟微信、DSH 和模型，检查团队交接、并行任务、消息隔离和一次性确认。加 `-- --speech` 验证本机播报 |
-| `npm run smoke:wechat` | 用虚构会话、通知与闪烁测试 OCR、跨进程通信与托盘核对流程 |
-| `npm run smoke:ui` | 在无头浏览器中验证团队设置、模拟微信流程和窄屏布局 |
+| `npm run build` | 生成宿主、前端、语音与知识库工作进程、麦克风模块、桌宠程序和 `glance.exe` |
+| `npm run smoke:companion` | 用模拟窗口、活动和模型检查陪伴设置、隐私过滤、读屏与活动记录。单独运行 `node scripts/build-glance.mjs --test` 检查 Windows 助手 |
+| `npm run smoke:tidy` | 在临时目录检查只读预览、多选、重放、主代理隔离、文件改动、联接、同名冲突和重启后撤销 |
+| `npm run smoke:pet` | 验证挂件离屏绘制、空闲行为、管道交互、设置恢复、专注与提醒 |
+| `npm run smoke:team` | 模拟 DSH 和模型，检查语义交接、并行任务、旧版数据隔离、授权和取消。运行 `node scripts/team-smoke.mjs --speech` 验证本机播报 |
+| `npm run smoke:ui` | 在无头浏览器中验证团队设置、语义切换、桌宠图鉴和窄屏布局 |
 | `npm run smoke` | 检查本机路由、静音检测、分段转写、思考等级、轮次取消、语音协议、人格、时间工具和客户端加载，运行前先构建 |
 | `npm run smoke -- --speech` | 用中文样本验证 CPU 上的 VAD、ASR、模型接口和 Kokoro WAV，模型回答使用固定测试替身 |
 | `npm run smoke -- --gpu` | GPU 组件安装后，验证真实 ASR 和 TTS 走 CUDA |
-| `npm run check` | 依次执行类型检查、构建、语音和工作区回归、团队与微信离线测试 |
+| `npm run check` | 依次执行类型检查、构建、语音和工作区回归、团队、桌宠、陪伴及快捷方式整理离线测试 |
 | `npm pack` | 自动重建并生成本地安装包 |
-| `npm run smoke:package` | 紧接打包后执行。逐一对比归档和构建文件，将归档里的宿主放入独立目录，只连接离线模拟窗口，验证读预览、交接、确认和进度查询 |
+| `npm run smoke:package` | 紧接打包后执行。逐一对比归档和构建文件，将归档里的宿主放入独立目录，验证旧桥接程序已移除、24 张姿势图一致、团队交接和进度查询正常 |
 
 本机 ASR 使用 SenseVoice int8 离线接口，播报可从已安装的 Kokoro 中文音色中选择。 [SenseVoice 模型发布](https://github.com/k2-fsa/sherpa-onnx/releases/tag/asr-models) · [Kokoro 模型文档](https://k2-fsa.github.io/sherpa/onnx/tts/pretrained_models/kokoro.html)
 
@@ -280,8 +312,9 @@ Set-Location E:\MyDIY\dsh_plg
 npm run setup:models
 npm run check
 npm pack
+npm run smoke:package
 $dshCli = 'F:\DeepseekHarnessWindows\resources\runtime\cli\bin\dsh.cmd'
-$pluginPackage = (Resolve-Path -LiteralPath '.\dsh-voice-pet-0.19.1.tgz').Path
+$pluginPackage = (Resolve-Path -LiteralPath '.\dsh-voice-pet-0.21.0.tgz').Path
 & $dshCli plugin --profile desktop add $pluginPackage --ignore-scripts
 ~~~
 
@@ -294,6 +327,9 @@ $pluginPackage = (Resolve-Path -LiteralPath '.\dsh-voice-pet-0.19.1.tgz').Path
 | 现象 | 先看哪里 |
 | --- | --- |
 | 侧栏找不到插件 | 确认已安装到 `desktop` profile 并重启。核对 `package.json`、`cordis.patch.yml` 和 `src/client/index.ts` |
+| 陪伴看不到活动 | 核对当前主代理、开关、暂停状态和采样间隔。DSH 自身、受保护窗口和锁屏会被跳过。后台只统计可见、未最小化且符合条件的应用窗口 |
+| 单次读屏没有正文 | 确认已在倒计时内切到可识别的窗口，保持前台和标题稳定。检查 Windows 文字识别语言、`dist/glance.exe` 以及 `node scripts/build-glance.mjs --test` 的输出 |
+| 整理或撤销有项目跳过 | 先重新预览。核对主代理、同名文件、快捷方式改动、目录联接和写入权限，避免删除或覆盖已有文件 |
 | 模型列表为空 | 先确认 DSH 内已配置并能使用模型。切换服务商后点「刷新」，检查 `/voice-pet/v1/models` |
 | 提示本机模型未就绪 | 执行 `npm run setup:models` 后点「刷新」，检查 `src/host/model-files.json` 和模型目录 |
 | 录音权限失败或采不到声音 | 使用面板「检查麦克风」，再检查 Windows 输入设备，关注 `src/client/voice-audio.ts` 和 `src/client/continuous-voice.ts` |

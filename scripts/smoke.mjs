@@ -174,7 +174,8 @@ async function checkHost() {
     },
   }
   host.apply(ctx)
-  assert.equal(routes.size, 19)
+  assert.equal(routes.size, 20)
+  assert.ok(![...routes.keys()].some(path => /wechat|weixin|ilink/.test(path)))
   assert.ok(routes.has('/voice-pet/v1/desktop-pet'))
   assert.ok(routes.has('/voice-pet/v1/work'))
   assert.ok(routes.has('/voice-pet/v1/reveal'))

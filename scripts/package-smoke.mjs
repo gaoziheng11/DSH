@@ -1,24 +1,23 @@
-// Test the shipped host in an isolated directory with only the synthetic window executable.
+// Test the shipped host in an isolated directory with a stub model and no native processes.
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { createServer } from 'node:http'
-import { copyFile, mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { dirname, resolve, join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { pathToFileURL } from 'node:url'
-import { buildWeChat } from './build-wechat.mjs'
 
 const manifest = JSON.parse(await readFile('package.json', 'utf8'))
 const file = resolve(manifest.name + '-' + manifest.version + '.tgz')
 const tar = (...args) => execFileSync('tar.exe', args, { windowsHide: true, maxBuffer: 4 * 1024 * 1024 })
 const paths = tar('-tf', file).toString().trim().split(/\r?\n/)
-assert.ok(paths.includes('package/dist/wechat-bridge.exe'))
-assert.ok(paths.includes('package/dist/notification-bridge.exe'))
-assert.ok(paths.includes('package/dist/wechat-signal.exe'))
+assert.deepEqual(paths.filter(p => /wechat|weixin|ilink|notification-bridge|qrcode|windows\/(?:Bridge|Conversation|Notifications|Screen)\.cs/i.test(p)), [])
+assert.deepEqual(paths.filter(p => p.endsWith('.exe')).sort(), ['package/dist/desktop-pet.exe', 'package/dist/glance.exe'])
+for (const dependencies of [manifest.dependencies, manifest.devDependencies])
+  assert.equal(dependencies?.['qrcode-generator'], undefined)
 const pets = ['cat', 'penguin', 'deepseek']
-assert.ok(paths.includes('package/dist/desktop-pet.exe'))
 for (const id of pets) assert.ok(paths.includes('package/dist/desktop-pet-' + id + '.png'))
 const { frames } = JSON.parse(await readFile('assets/xiaolan/manifest.json', 'utf8'))
 const poses = Object.keys(frames)
@@ -50,13 +49,8 @@ for (const name of paths.map(p => p.slice('package/'.length))) {
   }
 }
 const code = content('dist/host.js').toString()
-assert.match(code, /ilinkai\.weixin\.qq\.com/)
-assert.ok(paths.includes('package/assets/QRCODE-LICENSE'))
-assert.match(code, /wechat-bridge/)
-assert.match(code, /notification-bridge/)
-assert.match(code, /wechat-signal\.exe/)
-assert.doesNotMatch(code + content('dist/client.js').toString(), /manual-done|add-message|wechat\.ps1/)
-const fixture = buildWeChat(true)
+assert.doesNotMatch(code + content('dist/client.js').toString(),
+  /weixin\.qq\.com|wechat-bridge|notification-bridge|wechat-signal|weixin-bot|authorize-notifications|manual-done|add-message|wechat\.ps1/i)
 const temp = await mkdtemp(resolve('dist', 'pet-package-'))
 const routes = new Map()
 const server = createServer((req, res) => routes.get(req.url.split('?')[0])(req,res))
@@ -72,39 +66,61 @@ try {
   }
   await mkdir(join(temp, spriteDir), { recursive: true })
   for (const [name, image] of sprites) await writeFile(join(temp, name), image)
-  // Never extract the live executable into this environment.
-  await copyFile(fixture, join(base, 'wechat-bridge.exe'))
   process.env.DSH_HOME = temp
   process.env.DSH_VOICE_PET_AGENT_PATH = join(temp, 'agent.json')
   process.env.DSH_VOICE_PET_DATA_ROOT = join(temp, 'isolated-workspace')
   process.env.DSH_VOICE_PET_NO_AUTO_DISTILL = '1'
   const host = await import(pathToFileURL(join(base, 'host.js')).href)
+  const invite = '我想跟那位擅长写程序的同事聊两句'
+  const task = '帮我拟一份会议议程'
+  const routed = []
+  const delegated = []
   host.apply({
     effect(fn) { dispose = fn() },
     webServer: { register({ path, handler }) { routes.set(path, handler); return () => routes.delete(path) } },
     llm: { listProviders: () => [{ id: 'stub' }], listModels: async () => [{ id: 'mock' }],
-      async *stream() { throw Error('No LLM expected for explicit dictation') } },
+      async *stream({ system, messages }) {
+        const input = messages.at(-1).content[0].text
+        let text
+        if (system.includes('团队意图判定')) {
+          routed.push(input)
+          text = JSON.stringify({ intent: 'summon', member: '小码', confidence: 0.97 })
+        } else if (system.startsWith('你是子代理小文')) {
+          delegated.push(input)
+          text = '会议议程草案'
+        } else throw new Error('Unexpected model request')
+        yield { type: 'text-delta', text }
+        yield { type: 'finish', reason: { kind: 'completed' } }
+      } },
   })
+  assert.deepEqual([...routes.keys()].filter(route => /wechat|weixin|ilink/i.test(route)), [])
   server.listen(0, '127.0.0.1')
   await once(server, 'listening')
   const url = 'http://127.0.0.1:' + server.address().port + '/voice-pet/v1/'
   const { agentId } = await (await fetch(url + 'models')).json()
   assert.ok(agentId)
-  async function request(path, data) {
+  async function request(path, data, expectedStatus = 200) {
     const response = await fetch(url + path, {
       method: data ? 'POST' : 'GET',
       headers: { 'X-Voice-Pet-Request': path.split('?')[0], 'Content-Type': 'application/json' },
       body: data ? JSON.stringify({ ...data, agentId }) : undefined, signal: AbortSignal.timeout(20_000),
     })
     const body = await response.text()
-    assert.equal(response.status, 200, body)
+    assert.equal(response.status, expectedStatus, body)
     return JSON.parse(body)
   }
   const view = () => request('team?agentId=' + agentId)
+  const companion = await request('companion?agentId=' + agentId)
+  assert.equal(companion.status, 'off')
+  assert.equal(companion.owner, agentId)
+  assert.equal(companion.options.enabled, false)
+  assert.ok(!companion.screen && !companion.last && !companion.options.voiceRead && !companion.options.share)
+  assert.ok(routes.has('/voice-pet/v1/desktop-tidy'))
   const desktop = await request('desktop-pet?agentId=' + agentId)
   assert.deepEqual(Object.keys(desktop.pets), pets)
   for (const id of pets) {
     assert.equal(desktop.pets[id].enabled, false)
+    assert.equal(desktop.pets[id].idleMode, 'keep')
     assert.equal(desktop.pets[id].running, false)
     const image = await fetch(url + 'desktop-pet?preview=1&petId=' + id)
     assert.equal(image.headers.get('content-type'), 'image/png')
@@ -121,32 +137,47 @@ try {
   }
   assert.equal((await fetch(preview + '..%2Fidle')).status, 400)
   assert.deepEqual(await request('desktop-pet?agentId=' + agentId), desktop)
-  const bot = await request('weixin-bot?agentId=' + agentId)
-  assert.equal(bot.phase, 'off')
-  assert.equal(bot.writable, false)
   const say = async transcript => {
     const path = 'turn?' + new URLSearchParams({ agentId, provider: 'stub', model: 'mock', turnId: randomUUID(), asr: 'off', tts: 'off' })
     return (await request(path, { transcript })).reply
   }
-  await request('workspace', { action: 'save-member', kind: 'wechat', name: '小微', duty: '负责微信',
+  const member = (name, kind, duty) => ({ action: 'save-member', name, kind, duty,
     persona: '简明', localVoice: 61, cloudVoice: 'tide' })
-  await request('workspace', { action: 'team-settings', wakeWord: '', wechat: true })
+  await request('workspace', member('小微', 'wechat', '负责回复'), 400)
+  await request('team', { action: 'restore', background: true }, 400)
+  await request('workspace', member('小码', 'code', '开发程序并运行测试'))
+  await request('workspace', member('小文', 'writing', '撰写会议文稿'))
+  const initial = await view()
+  for (const field of ['wechat', 'notifications', 'tray', 'inbox', 'connection', 'signal', 'access', 'hint'])
+    assert.equal(Object.hasOwn(initial, field), false, field)
+  assert.equal(initial.semanticRouting, true)
+  assert.equal(initial.members.length, 2)
+  assert.match(await say(invite), /小码/)
+  assert.equal(routed.length, 1)
+  assert.ok(routed[0].includes(invite))
+  assert.equal((await view()).speaker, '小码')
+  await say('回到主代理')
+  assert.equal((await view()).speaker, undefined)
+  assert.deepEqual((await view()).jobs, [])
+
+  // The conventional handoff and progress commands still work with semantic switching off.
+  await request('workspace', { action: 'team-settings', wakeWord: '', semanticRouting: false })
+  assert.equal((await view()).semanticRouting, false)
+  assert.match(await say('让小文过来'), /小文/)
+  await say(task)
   let state = await view()
-  for (let i = 0; i < 100 && !state.inbox.length; i++) { await delay(100); state = await view() }
-  assert.match(state.connection, /offline.*本机窗口识别/)
-  assert.equal(state.inbox[0].from, '测试同事')
-  assert.equal(state.tray, false)
-  assert.match((await request('team', { action: 'restore', background: true })).status, /放到其他窗口后面/)
-  assert.match(await say('说了什么'), /明天下午三点开会/)
-  assert.match(await say('让子代理过来'), /我是小微/)
-  assert.match(await say('就回他，明天下午三点见'), /确认/)
-  const [job] = (await view()).jobs
-  assert.equal(job.status, 'review')
-  assert.equal(job.review.draft, '明天下午三点见')
-  await request('team', { action: 'send', jobId: job.id, ...job.review })
-  assert.match(await say('回复得怎么样了'), /已提交给微信/)
-  assert.equal((await view()).jobs[0].review, undefined)
-  console.log('Package ' + manifest.version + ' passed: ' + paths.length + ' matching files, ' + poses.length + ' XiaoLan previews, packaged host, synthetic OCR, handoff, confirmation and progress. No external app or account.')
+  for (let i = 0; i < 50 && state.jobs[0]?.status === 'running'; i++) { await delay(50); state = await view() }
+  assert.equal(state.speaker, undefined)
+  assert.equal(state.jobs.length, 1)
+  const [job] = state.jobs
+  assert.equal(job.name, '小文')
+  assert.equal(job.status, 'done', job.step)
+  assert.equal(job.result, undefined)
+  assert.deepEqual(delegated, [task])
+  assert.equal((await request('team', { action: 'result', jobId: job.id })).result, '会议议程草案')
+  assert.match(await say('团队进度'), /小文.*已返回结果/)
+  assert.equal(routed.length, 1)
+  console.log('Package ' + manifest.version + ' passed: ' + paths.length + ' matching files, ' + poses.length + ' XiaoLan previews, no messaging bridge, semantic switching, explicit handoff and progress.')
 } finally {
   dispose?.()
   server.closeAllConnections()
