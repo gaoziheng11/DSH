@@ -17,13 +17,37 @@ const paths = tar('-tf', file).toString().trim().split(/\r?\n/)
 assert.ok(paths.includes('package/dist/wechat-bridge.exe'))
 assert.ok(paths.includes('package/dist/notification-bridge.exe'))
 assert.ok(paths.includes('package/dist/wechat-signal.exe'))
+const pets = ['cat', 'penguin', 'deepseek']
+assert.ok(paths.includes('package/dist/desktop-pet.exe'))
+for (const id of pets) assert.ok(paths.includes('package/dist/desktop-pet-' + id + '.png'))
+const { frames } = JSON.parse(await readFile('assets/xiaolan/manifest.json', 'utf8'))
+const poses = Object.keys(frames)
+assert.equal(poses.length, 24)
+const spriteDir = 'assets/xiaolan/sprites'
+for (const pose of poses) {
+  assert.match(pose, /^[a-z-]+$/)
+  assert.equal(frames[pose].file, 'sprites/' + pose + '.png')
+}
+// Only the runtime frames should ship, not their source atlases, gallery or prompts.
+assert.deepEqual(paths.filter(p => p.startsWith('package/assets/xiaolan/') && !p.endsWith('/')).sort(),
+  poses.map(pose => 'package/' + spriteDir + '/' + pose + '.png').sort())
 assert.ok(paths.every(p => /^package\/[\w./-]+$/.test(p) && !p.includes('..') &&
   !/test\.exe|\.ps1$|node_modules|agent\.json|\/outputs\/|\/scripts\//.test(p)))
 const content = name => tar('-xOf', file, 'package/' + name)
+const sprites = new Map()
 for (const name of paths.map(p => p.slice('package/'.length))) {
   if (name.endsWith('/')) continue
   const data = content(name)
   assert.ok(data.equals(await readFile(name)), 'Archive differs from the build: ' + name)
+  if (name.startsWith(spriteDir + '/')) {
+    assert.equal(data.subarray(0, 8).toString('hex'), '89504e470d0a1a0a', name)
+    assert.equal(data.toString('ascii', 12, 16), 'IHDR', name)
+    assert.equal(data.readUInt32BE(16), 512, name)
+    assert.equal(data.readUInt32BE(20), 512, name)
+    assert.equal(data[24], 8, name) // Bit depth
+    assert.equal(data[25], 6, name) // RGBA
+    sprites.set(name, data)
+  }
 }
 const code = content('dist/host.js').toString()
 assert.match(code, /ilinkai\.weixin\.qq\.com/)
@@ -42,6 +66,12 @@ try {
   await mkdir(base)
   await writeFile(join(temp, 'package.json'), content('package.json'))
   await writeFile(join(base, 'host.js'), code)
+  for (const id of pets) {
+    const name = 'desktop-pet-' + id + '.png'
+    await writeFile(join(base, name), content('dist/' + name))
+  }
+  await mkdir(join(temp, spriteDir), { recursive: true })
+  for (const [name, image] of sprites) await writeFile(join(temp, name), image)
   // Never extract the live executable into this environment.
   await copyFile(fixture, join(base, 'wechat-bridge.exe'))
   process.env.DSH_HOME = temp
@@ -71,6 +101,26 @@ try {
     return JSON.parse(body)
   }
   const view = () => request('team?agentId=' + agentId)
+  const desktop = await request('desktop-pet?agentId=' + agentId)
+  assert.deepEqual(Object.keys(desktop.pets), pets)
+  for (const id of pets) {
+    assert.equal(desktop.pets[id].enabled, false)
+    assert.equal(desktop.pets[id].running, false)
+    const image = await fetch(url + 'desktop-pet?preview=1&petId=' + id)
+    assert.equal(image.headers.get('content-type'), 'image/png')
+    assert.ok(Buffer.from(await image.arrayBuffer()).equals(content('dist/desktop-pet-' + id + '.png')))
+  }
+  const preview = url + 'desktop-pet?preview=1&petId=deepseek&pose='
+  for (const pose of poses) {
+    const image = await fetch(preview + pose)
+    assert.equal(image.status, 200, pose)
+    assert.equal(image.headers.get('content-type'), 'image/png')
+    assert.equal(image.headers.get('x-content-type-options'), 'nosniff')
+    const expected = sprites.get(spriteDir + '/' + pose + '.png')
+    assert.ok(Buffer.from(await image.arrayBuffer()).equals(expected), 'Wrong packaged preview: ' + pose)
+  }
+  assert.equal((await fetch(preview + '..%2Fidle')).status, 400)
+  assert.deepEqual(await request('desktop-pet?agentId=' + agentId), desktop)
   const bot = await request('weixin-bot?agentId=' + agentId)
   assert.equal(bot.phase, 'off')
   assert.equal(bot.writable, false)
@@ -96,7 +146,7 @@ try {
   await request('team', { action: 'send', jobId: job.id, ...job.review })
   assert.match(await say('回复得怎么样了'), /已提交给微信/)
   assert.equal((await view()).jobs[0].review, undefined)
-  console.log('Package ' + manifest.version + ' passed: ' + paths.length + ' matching files, packaged host, synthetic OCR, handoff, confirmation and progress. No external app or account.')
+  console.log('Package ' + manifest.version + ' passed: ' + paths.length + ' matching files, ' + poses.length + ' XiaoLan previews, packaged host, synthetic OCR, handoff, confirmation and progress. No external app or account.')
 } finally {
   dispose?.()
   server.closeAllConnections()

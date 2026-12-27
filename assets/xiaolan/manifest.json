@@ -1,0 +1,441 @@
+{
+  "name": "小澜",
+  "format": "PNG RGBA",
+  "tileSize": 512,
+  "columns": 3,
+  "rows": 2,
+  "frames": {
+    "idle": {
+      "label": "待机",
+      "file": "sprites/idle.png",
+      "sheet": "sheets/01-reactions.png",
+      "rect": [
+        0,
+        0,
+        512,
+        512
+      ],
+      "bounds": [
+        92,
+        14,
+        354,
+        476
+      ],
+      "state": "idle"
+    },
+    "happy": {
+      "label": "抱鲸",
+      "file": "sprites/happy.png",
+      "sheet": "sheets/01-reactions.png",
+      "rect": [
+        512,
+        0,
+        512,
+        512
+      ],
+      "bounds": [
+        73,
+        15,
+        364,
+        476
+      ],
+      "state": "happy"
+    },
+    "done": {
+      "label": "欢呼",
+      "file": "sprites/done.png",
+      "sheet": "sheets/01-reactions.png",
+      "rect": [
+        1024,
+        0,
+        512,
+        512
+      ],
+      "bounds": [
+        50,
+        16,
+        404,
+        457
+      ],
+      "state": "done"
+    },
+    "thinking": {
+      "label": "思考",
+      "file": "sprites/thinking.png",
+      "sheet": "sheets/01-reactions.png",
+      "rect": [
+        0,
+        512,
+        512,
+        512
+      ],
+      "bounds": [
+        94,
+        9,
+        355,
+        484
+      ],
+      "state": "thinking"
+    },
+    "smug": {
+      "label": "举手抢答",
+      "file": "sprites/smug.png",
+      "sheet": "sheets/01-reactions.png",
+      "rect": [
+        512,
+        512,
+        512,
+        512
+      ],
+      "bounds": [
+        71,
+        9,
+        368,
+        483
+      ],
+      "state": "smug"
+    },
+    "error": {
+      "label": "转圈眼",
+      "file": "sprites/error.png",
+      "sheet": "sheets/01-reactions.png",
+      "rect": [
+        1024,
+        512,
+        512,
+        512
+      ],
+      "bounds": [
+        76,
+        9,
+        352,
+        482
+      ],
+      "state": "error"
+    },
+    "listening": {
+      "label": "倾听",
+      "file": "sprites/listening.png",
+      "sheet": "sheets/02-activities.png",
+      "rect": [
+        0,
+        0,
+        512,
+        512
+      ],
+      "bounds": [
+        79,
+        9,
+        372,
+        477
+      ],
+      "state": "listening"
+    },
+    "speaking": {
+      "label": "说话",
+      "file": "sprites/speaking.png",
+      "sheet": "sheets/02-activities.png",
+      "rect": [
+        512,
+        0,
+        512,
+        512
+      ],
+      "bounds": [
+        53,
+        11,
+        384,
+        475
+      ],
+      "state": "speaking"
+    },
+    "working": {
+      "label": "敲键盘",
+      "file": "sprites/working.png",
+      "sheet": "sheets/02-activities.png",
+      "rect": [
+        1024,
+        0,
+        512,
+        512
+      ],
+      "bounds": [
+        69,
+        31,
+        380,
+        439
+      ],
+      "state": "working"
+    },
+    "focus": {
+      "label": "专注笔记",
+      "file": "sprites/focus.png",
+      "sheet": "sheets/02-activities.png",
+      "rect": [
+        0,
+        512,
+        512,
+        512
+      ],
+      "bounds": [
+        106,
+        8,
+        340,
+        485
+      ],
+      "state": "focus"
+    },
+    "sleep": {
+      "label": "抱鲸入睡",
+      "file": "sprites/sleep.png",
+      "sheet": "sheets/02-activities.png",
+      "rect": [
+        512,
+        512,
+        512,
+        512
+      ],
+      "bounds": [
+        51,
+        38,
+        407,
+        430
+      ],
+      "state": "sleep"
+    },
+    "drag": {
+      "label": "被拎起",
+      "file": "sprites/drag.png",
+      "sheet": "sheets/02-activities.png",
+      "rect": [
+        1024,
+        512,
+        512,
+        512
+      ],
+      "bounds": [
+        66,
+        2,
+        381,
+        487
+      ],
+      "state": "drag"
+    },
+    "attention": {
+      "label": "待确认",
+      "file": "sprites/attention.png",
+      "sheet": "sheets/03-social.png",
+      "rect": [
+        0,
+        0,
+        512,
+        512
+      ],
+      "bounds": [
+        90,
+        12,
+        359,
+        481
+      ],
+      "state": "attention"
+    },
+    "hello": {
+      "label": "挥手",
+      "file": "sprites/hello.png",
+      "sheet": "sheets/03-social.png",
+      "rect": [
+        512,
+        0,
+        512,
+        512
+      ],
+      "bounds": [
+        58,
+        13,
+        372,
+        480
+      ],
+      "state": null
+    },
+    "praise": {
+      "label": "点赞",
+      "file": "sprites/praise.png",
+      "sheet": "sheets/03-social.png",
+      "rect": [
+        1024,
+        0,
+        512,
+        512
+      ],
+      "bounds": [
+        67,
+        11,
+        373,
+        482
+      ],
+      "state": null
+    },
+    "break": {
+      "label": "递茶",
+      "file": "sprites/break.png",
+      "sheet": "sheets/03-social.png",
+      "rect": [
+        0,
+        512,
+        512,
+        512
+      ],
+      "bounds": [
+        87,
+        14,
+        360,
+        479
+      ],
+      "state": null
+    },
+    "pout": {
+      "label": "鼓脸",
+      "file": "sprites/pout.png",
+      "sheet": "sheets/03-social.png",
+      "rect": [
+        512,
+        512,
+        512,
+        512
+      ],
+      "bounds": [
+        57,
+        12,
+        381,
+        481
+      ],
+      "state": null
+    },
+    "shy": {
+      "label": "害羞",
+      "file": "sprites/shy.png",
+      "sheet": "sheets/03-social.png",
+      "rect": [
+        1024,
+        512,
+        512,
+        512
+      ],
+      "bounds": [
+        77,
+        16,
+        357,
+        478
+      ],
+      "state": null
+    },
+    "left": {
+      "label": "左侧身",
+      "file": "sprites/left.png",
+      "sheet": "sheets/04-turnaround.png",
+      "rect": [
+        0,
+        0,
+        512,
+        512
+      ],
+      "bounds": [
+        147,
+        10,
+        296,
+        479
+      ],
+      "state": null
+    },
+    "back": {
+      "label": "背身",
+      "file": "sprites/back.png",
+      "sheet": "sheets/04-turnaround.png",
+      "rect": [
+        512,
+        0,
+        512,
+        512
+      ],
+      "bounds": [
+        76,
+        20,
+        341,
+        467
+      ],
+      "state": null
+    },
+    "right": {
+      "label": "右侧身",
+      "file": "sprites/right.png",
+      "sheet": "sheets/04-turnaround.png",
+      "rect": [
+        1024,
+        0,
+        512,
+        512
+      ],
+      "bounds": [
+        66,
+        10,
+        300,
+        479
+      ],
+      "state": null
+    },
+    "step-left": {
+      "label": "向左迈步",
+      "file": "sprites/step-left.png",
+      "sheet": "sheets/04-turnaround.png",
+      "rect": [
+        0,
+        512,
+        512,
+        512
+      ],
+      "bounds": [
+        142,
+        11,
+        338,
+        482
+      ],
+      "state": null
+    },
+    "eyes-closed": {
+      "label": "闭眼",
+      "file": "sprites/eyes-closed.png",
+      "sheet": "sheets/04-turnaround.png",
+      "rect": [
+        512,
+        512,
+        512,
+        512
+      ],
+      "bounds": [
+        84,
+        5,
+        338,
+        490
+      ],
+      "state": null
+    },
+    "step-right": {
+      "label": "向右迈步",
+      "file": "sprites/step-right.png",
+      "sheet": "sheets/04-turnaround.png",
+      "rect": [
+        1024,
+        512,
+        512,
+        512
+      ],
+      "bounds": [
+        33,
+        11,
+        338,
+        484
+      ],
+      "state": null
+    }
+  }
+}

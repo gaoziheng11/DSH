@@ -1,15 +1,17 @@
 import React, { useEffect, useState } from 'react'
 import { HEALTH_PATH, PANEL_ID, type AgentState, type HostHealth, type ModelCatalog, type SpeechAvailability, type SpeechPreferences } from '../shared/contract'
 import { AgentSettings } from './AgentSettings'
+import { DesktopPetSettings, type useDesktopPet } from './DesktopPet'
 import { WeixinBot } from './WeixinBot'
 import { SpeechSettings } from './SpeechSettings'
 import { WorkspacePanel } from './WorkspacePanel'
 import { checkMicrophone, playTestTone } from './audio-check'
 
-type TabId = 'voice' | 'model' | 'agent' | 'team' | 'bot' | 'memory' | 'knowledge' | 'context' | 'paths' | 'device'
+type TabId = 'voice' | 'pet' | 'model' | 'agent' | 'team' | 'bot' | 'memory' | 'knowledge' | 'context' | 'paths' | 'device'
 
 const tabs: { id: TabId; label: string }[] = [
   { id: 'voice', label: '语音设置' },
+  { id: 'pet', label: '桌面挂件' },
   { id: 'model', label: '模型与思考等级' },
   { id: 'agent', label: '智能体与人格' },
   { id: 'team', label: '代理团队' },
@@ -22,7 +24,8 @@ const tabs: { id: TabId; label: string }[] = [
 ]
 
 export interface SettingsDrawerProps {
-  openTeam?: boolean | 'bot'
+  pet: ReturnType<typeof useDesktopPet>
+  initialTab?: TabId
   open: boolean
   onClose(): void
   speech: SpeechPreferences
@@ -47,7 +50,7 @@ export interface SettingsDrawerProps {
 
 export function SettingsDrawer(props: SettingsDrawerProps) {
   const [tab, setTab] = useState<TabId>('voice')
-  useEffect(() => { if (props.openTeam && props.open) setTab(props.openTeam === 'bot' ? 'bot' : 'team') }, [props.openTeam, props.open])
+  useEffect(() => { if (props.initialTab && props.open) setTab(props.initialTab) }, [props.initialTab, props.open])
   const [device, setDevice] = useState<Record<string, string>>({})
   const [running, setRunning] = useState('')
   if (!props.open) return null
@@ -93,6 +96,8 @@ export function SettingsDrawer(props: SettingsDrawerProps) {
             <SpeechSettings value={props.speech} availability={props.availability} disabled={false}
               onChange={props.onSpeech} onCredential={props.onCredential} />
           </>}
+
+          {tab === 'pet' && <DesktopPetSettings pet={props.pet} />}
 
           {tab === 'model' && <>
             <h3>模型与思考等级</h3>

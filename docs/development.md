@@ -1,5 +1,18 @@
 # 开发手册
 
+## 0.19.1 小澜表情与互动
+
+- 小澜的桌面形象、聊天头像、快捷按钮和设置卡片使用同一套 24 张本地透明 PNG。其它两只仍由 WPF 绘制。图鉴按需获取图片，切换预览不会开关桌宠或发送聊天内容。
+- `assets/xiaolan/manifest.json` 提供姿势标识、名称与可见区域。构建时将清单编入桌宠程序，24 张 PNG 按 `assets/xiaolan/sprites/` 的相对路径随包分发。Windows 端按需解码并缓存每张图。修改姿势后需重新运行构建。
+- `windows/DeepSeekArt.cs` 按状态切换整张姿势图，按内容边界对齐脚底与中心。转身按侧身、迈步、背身、迈步、侧身、挥手顺序播放。减少动效时不循环切换。右键递茶、单击反馈、收到回复和专注倒计时分别由桌面窗口和插件宿主管理。
+- `npm run smoke:pet` 检查各姿势的独立加载、透明边界、转身时序、计时条避让和预览权限。`npm run smoke:ui` 验证未启用时浏览图鉴和窄屏键盘导航。`npm run smoke:package` 核对每张图与归档及 HTTP 返回的字节一致。
+
+## 0.19.0 独立桌面挂件
+
+- `src/host/desktop-pet.ts` 管理三个可独立开关的 Windows 进程。节点通过匿名管道传 UTF-8 JSON，首包为含 petId 的 state。进程退出后清理会话和计时，异常时允许单独重启。锚点下的 `desktop-pet.json` 保存各自的位置、显示选项、提供商与模型名，不保存聊天。聊天上下文按角色在内存中隔离。切换主代理后清除挂件对话。
+- `windows/PetHost.cs`、`PetWindow.cs` 和 `PetChat.cs` 负责透明窗口、聊天和菜单。三只角色共用 `PetArt.cs` 的 WPF 绘画与动画时钟。独立的 CatArt、PenguinArt 和 DeepSeekArt 以代码绘制，无需运行时网络图片。初次出现按角色在主屏工作区右下方错开，拖动后保存屏幕坐标。
+- `npm run build` 在 Windows x64 用 .NET Framework 编译器生成 `dist/desktop-pet.exe` 与三张设置预览图。`npm run smoke:pet` 用离屏绘图检查 3 × 13 × 48 帧的透明边界和窗口控件，再用模拟管道检查请求隔离、重启恢复、并发对话、计时与提醒。`npm run smoke:ui` 测试三只同时显示、窄屏和无模型场景。`npm run smoke:package` 复核归档及预览路由。这些测试不会打开桌面挂件。
+
 ## 0.18.0 微信机器人
 
 - `ilink.ts` 参考 [腾讯微信开源通道](https://github.com/Tencent/openclaw-weixin) 的 `@tencent-weixin/openclaw-weixin@2.4.10` 实现 iLink 扫码、配对码、收取更新和文本回复。DSH 独立运行，二维码由客户端内置的 qrcode-generator 在本机生成。
@@ -268,7 +281,7 @@ npm run setup:models
 npm run check
 npm pack
 $dshCli = 'F:\DeepseekHarnessWindows\resources\runtime\cli\bin\dsh.cmd'
-$pluginPackage = (Resolve-Path -LiteralPath '.\dsh-voice-pet-0.18.0.tgz').Path
+$pluginPackage = (Resolve-Path -LiteralPath '.\dsh-voice-pet-0.19.1.tgz').Path
 & $dshCli plugin --profile desktop add $pluginPackage --ignore-scripts
 ~~~
 
