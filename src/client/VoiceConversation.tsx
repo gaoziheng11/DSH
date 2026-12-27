@@ -16,6 +16,7 @@ import { TeamBar, postTeam, useTeam } from './TeamBar'
 import { SettingsDrawer } from './SettingsDrawer'
 import { Markdown } from './Markdown'
 import { Icon, PetArt } from './PetArt'
+import { PetShortcut, useDesktopPet } from './DesktopPet'
 
 type Phase = 'idle' | 'opening' | ContinuousPhase
 
@@ -72,7 +73,7 @@ export function VoiceConversation({ disabled, onActiveChange }: ConversationProp
   const composer = useRef<HTMLInputElement>(null)
   const [notice, setNotice] = useState('')
   const [settingsOpen, setSettingsOpen] = useState(false)
-  const [openTeam, setOpenTeam] = useState<boolean | 'bot'>(false)
+  const [settingsTab, setSettingsTab] = useState<'team' | 'bot' | 'pet'>()
   const [continuous, setContinuous] = useState(false)
   const [interrupt, setInterrupt] = useState(() => {
     try {
@@ -135,6 +136,9 @@ export function VoiceConversation({ disabled, onActiveChange }: ConversationProp
   }, [requested, attempt])
 
   const provider = catalog?.provider ?? ''
+  const pet = useDesktopPet(catalog?.agentId, provider, model,
+    phase === 'speaking' ? 'speaking' : phase === 'processing' ? 'thinking'
+    : phase === 'recording' || phase === 'listening' ? 'listening' : 'idle')
   const reasoningKey = provider && model ? PANEL_ID + ':reasoning:' + JSON.stringify([provider, model]) : ''
   const selection = reasoning?.key === reasoningKey ? reasoning : undefined
   const reasoningEffort = selection?.selected || undefined
@@ -423,7 +427,11 @@ export function VoiceConversation({ disabled, onActiveChange }: ConversationProp
   const dshEffort = effortOptions.find(({ id }) => id === selection?.options?.defaultEffort)
   const dshDefault = dshEffort ? '跟随 DSH（' + effortLabel(dshEffort) + '）' : '跟随 DSH'
   const recordingManual = phase === 'recording' && active.current?.kind === 'manual'
-  function configureTeam() { setOpenTeam(true); setSettingsOpen(true) }
+  function openSettings(tab?: 'team' | 'bot' | 'pet') {
+    setSettingsTab(tab)
+    setSettingsOpen(true)
+  }
+  function configureTeam() { openSettings('team') }
   function planMode() {
     if (!team.view?.members.some(m => m.kind !== 'wechat')) { configureTeam(); return }
     setPlanning(!planning)
@@ -457,16 +465,18 @@ export function VoiceConversation({ disabled, onActiveChange }: ConversationProp
           </button>
           <span className="dvp-tag">{speech.asr === 'local' ? '本机识别' : speech.asr === 'deepseek' ? '云端识别' : '文字输入'}</span>
           <span className="dvp-tag">{speech.tts === 'local' ? '本机播报' : speech.tts === 'deepseek' ? '云端播报' : '文字回复'}</span>
-          <button type="button" onClick={() => { setOpenTeam(false); setSettingsOpen(true) }}><Icon name="settings" />设置</button>
+          <PetShortcut pet={pet} onClick={() => openSettings('pet')} />
+          <button type="button" onClick={() => openSettings()}><Icon name="settings" />设置</button>
         </div>
       </header>
 
       <div className="dvp-chat">
         {team.view && <TeamBar key={team.view.owner} view={team.view} disabled={!ready || controlsDisabled}
           connectionDisabled={controlsDisabled} onConnectionChanged={() => setCatalog(prev => prev && ({ ...prev, teamEnabled: true }))}
-          configure={configureTeam} configureBot={() => { setOpenTeam('bot'); setSettingsOpen(true) }} refresh={team.refresh}
+          configure={configureTeam} configureBot={() => openSettings('bot')} refresh={team.refresh}
           say={text => void sendText(text)} />}
         <div className="dvp-chat-main">
+        {pet.actionError && !settingsOpen && <p role="alert" className="dvp-error">桌面挂件 · {pet.actionError}</p>}
         {team.error && <p role="alert" className="dvp-error">{team.error}</p>}
         {projectsOpen && catalog?.agentId && <WorkBar defaultCwd={catalog.defaultCwd} key={catalog.agentId} agentId={catalog.agentId}
           disabled={controlsDisabled} change={project => {
@@ -565,7 +575,7 @@ export function VoiceConversation({ disabled, onActiveChange }: ConversationProp
         </div>
       </div>
 
-      <SettingsDrawer open={settingsOpen} openTeam={openTeam} onClose={() => setSettingsOpen(false)}
+      <SettingsDrawer pet={pet} open={settingsOpen} initialTab={settingsTab} onClose={() => setSettingsOpen(false)}
         speech={speech} availability={catalog?.speech} onSpeech={changeSpeech}
         onCredential={(value) => setCatalog((previous) => previous && ({ ...previous, speech: { ...previous.speech, ...value } }))}
         catalog={catalog} provider={provider} model={model}

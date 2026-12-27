@@ -4,7 +4,7 @@ import { createServer } from 'node:http'
 import { once } from 'node:events'
 import { randomUUID } from 'node:crypto'
 import { pathToFileURL } from 'node:url'
-import { mkdtemp, rm, mkdir, access } from 'node:fs/promises'
+import { mkdtemp, rm, mkdir, access, readFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, dirname, resolve } from 'node:path'
 import { chromium } from 'playwright-core'
@@ -45,8 +45,40 @@ const credentials = {
   async unset(ref) { secrets.delete(ref) },
 }
 const scan = Promise.withResolvers()
+// Exercise the real desktop-pet route and UI without launching a Windows widget.
+let petStarts = 0, petStops = 0
+const petStates = {}, petEvents = {}, petExits = {}, homes = []
+function launchPet(onEvent, onExit) {
+  petStarts++
+  let id, closed = false
+  return {
+    write(data) {
+      if (closed) return
+      if (data.type === 'home') homes.push(id)
+      if (data.type !== 'state') return
+      if (!id) {
+        id = data.petId
+        petEvents[id] = onEvent
+        petExits[id] = onExit
+        queueMicrotask(() => { if (!closed) onEvent({ type: 'ready' }) })
+      }
+      assert.equal(data.petId, id)
+      petStates[id] = data
+    },
+    close() {
+      if (closed) return
+      closed = true
+      petStops++
+      delete petStates[id]
+      delete petEvents[id]
+      delete petExits[id]
+      queueMicrotask(() => onExit())
+    },
+  }
+}
+let hasProvider = true
 const host = createVoiceRoutes({
-    listProviders: () => [{ id: 'local-test' }], listModels: async () => [{ id: 'test' }],
+    listProviders: () => hasProvider ? [{ id: 'local-test' }] : [], listModels: async () => [{ id: 'test' }],
     async *stream({system}) {
       const text = system.includes('任务规划员') ? JSON.stringify({ steps: [
         { member: '小研', input: '梳理实验记录，按样品整理缺陷深度和检测误差。', after: [] },
@@ -63,7 +95,7 @@ const host = createVoiceRoutes({
   async qr() { return { qrcode: 'fake', qrcode_img_content: 'https://liteapp.weixin.qq.com/simulated' } },
   async status() { await scan.promise; return { status: 'confirmed', ilink_bot_id: 'test', ilink_user_id: 'dummy1234', bot_token: 'fake' } },
   async poll(_, __, ___, signal) { await once(signal, 'abort'); return {} },
-})
+}, launchPet)
 const routes = new Map(host.routes.map(r => [r.path, r.handler]))
 const server = createServer((req, res) => {
   if (req.url === '/') { res.setHeader('Content-Type', 'text/html; charset=utf-8'); res.end('<!doctype html><html><meta charset="utf-8"><title>Agent workspace test</title><body style="margin:0;background:#f3f5f7"><div id="app" style="height:100vh"></div><script src="/test.js"></script></body></html>'); return }
@@ -143,6 +175,154 @@ try {
   await button('关闭').click()
   await page.getByText('今天想一起做点什么？').waitFor()
   await capture('home')
+  assert.equal(petStarts, 0, 'Desktop pet must be opt-in')
+  await button('管理桌宠').click()
+  const pet = page.locator('.dvp-desktop')
+  const petButton = name => pet.getByRole('button', { name, exact: true })
+  const choose = async name => {
+    await petButton('调整' + name).click()
+    await pet.getByRole('group', { name: name + '的设置' }).waitFor()
+  }
+  const toggle = async (name, checked) => {
+    await pet.getByRole('switch', { name: '显示' + name, checked: !checked }).click()
+    await pet.getByRole('switch', { name: '显示' + name, checked }).waitFor()
+  }
+  const countPets = count => pet.getByText('已显示 ' + count + ' / 3', { exact: true }).waitFor()
+  await countPets(0)
+  await pet.getByRole('group', { name: '小澜的设置' }).waitFor()
+  const previews = pet.locator('.dvp-portrait img')
+  assert.equal(await previews.count(), 3)
+  const images = await previews.evaluateAll(async nodes => Promise.all(nodes.map(async image => {
+    await image.decode()
+    return new URL(image.src).searchParams.get('petId')
+  })))
+  assert.deepEqual(images, ['cat', 'penguin', 'deepseek'])
+  const shortcut = page.locator('.dvp-pet-shortcut img')
+  assert.equal(await shortcut.getAttribute('src'), await pet.locator('[data-pet=deepseek] .dvp-portrait img').getAttribute('src'))
+  const galleryToggle = petButton('表情图鉴 · 24')
+  const gallery = pet.getByRole('group', { name: '小澜表情预览' })
+  assert.equal(await galleryToggle.getAttribute('aria-expanded'), 'false')
+  assert.equal(await gallery.count(), 0)
+  await capture('desktop-pet-hidden')
+  const previewPosts = []
+  const recordPost = req => {
+    if (req.method() === 'POST' && new URL(req.url()).pathname.endsWith('/desktop-pet')) previewPosts.push(req.url())
+  }
+  page.on('request', recordPost)
+  await galleryToggle.click()
+  const frames = Object.keys(JSON.parse(await readFile('assets/xiaolan/manifest.json', 'utf8')).frames)
+  const poses = await gallery.locator('.dvp-pose-grid img').evaluateAll(nodes => Promise.all(nodes.map(async image => {
+    await image.decode()
+    return [new URL(image.src).searchParams.get('pose'), image.naturalWidth, image.naturalHeight]
+  })))
+  assert.deepEqual(poses, frames.map(id => [id, 512, 512]))
+  const checkPose = async id => {
+    await gallery.locator('.dvp-pose-preview img[src$="&pose=' + id + '"]').evaluate(image => image.decode())
+    assert.equal(await gallery.locator('button[aria-pressed=true]').count(), 1)
+  }
+  await checkPose('idle')
+  await gallery.getByRole('button', { name: '抱鲸', exact: true }).click()
+  await checkPose('happy')
+  await capture('desktop-pet-gallery')
+  await page.keyboard.press('ArrowRight')
+  await checkPose('done')
+  await page.keyboard.press('End')
+  await checkPose(frames.at(-1))
+  await page.keyboard.press('ArrowRight')
+  await checkPose('idle')
+  await galleryToggle.click()
+  assert.equal(await gallery.count(), 0)
+  page.off('request', recordPost)
+  assert.deepEqual(previewPosts, [], 'Browsing poses must not change desktop state')
+  await choose('耄耋')
+  assert.equal(await galleryToggle.count(), 0)
+  assert.equal(petStarts, 0, 'Choosing a pet for configuration must not start it')
+  await toggle('小澜', true)
+  await countPets(1)
+  assert.equal(petStarts, 1)
+  assert.equal(petStates.deepseek.size, 148)
+  assert.equal(petStates.deepseek.model, 'test')
+  await capture('desktop-pet')
+  await petButton('专注 25 分钟').click()
+  const endFocus = pet.getByRole('button', { name: /^结束专注/ })
+  await endFocus.waitFor()
+  assert.ok(petStates.deepseek.focusSeconds > 0 && petStates.deepseek.focusSeconds <= 1500)
+  await capture('desktop-pet-focus')
+  await toggle('耄耋', true)
+  await toggle('咕咕嘎嘎', true)
+  await countPets(3)
+  assert.equal(petStarts, 3)
+  assert.equal(petStates.cat.focusSeconds, 0)
+  assert.equal(petStates.penguin.focusSeconds, 0)
+  await petButton('回到右下角').click()
+  await pet.getByRole('checkbox', { name: '减少动效' }).click()
+  await pet.getByRole('checkbox', { name: '减少动效', checked: true }).waitFor()
+  assert.deepEqual(homes, ['penguin'])
+  assert.ok(petStates.penguin.calm && !petStates.cat.calm && !petStates.deepseek.calm)
+  await capture('desktop-pet-all')
+  await page.emulateMedia({ colorScheme: 'dark' })
+  await choose('耄耋')
+  await capture('desktop-pet-dark')
+  await page.emulateMedia({ colorScheme: 'light' })
+  await choose('小澜')
+  await endFocus.click()
+  await petButton('专注 25 分钟').waitFor()
+  assert.equal(petStates.deepseek.focusSeconds, 0)
+  await pet.getByRole('slider', { name: /挂件大小/ }).press('End')
+  await pet.getByText('220 px', { exact: true }).waitFor()
+  await pet.locator('input[type=range]:enabled').waitFor()
+  assert.equal(petStates.deepseek.size, 220)
+  assert.equal(petStates.cat.size, 148)
+  await petButton('休息一下').click()
+  await petButton('叫醒小澜').waitFor()
+  assert.ok(petStates.deepseek.sleeping && !petStates.cat.sleeping && !petStates.penguin.sleeping)
+  await petButton('叫醒小澜').click()
+  await petButton('休息一下').waitFor()
+  assert.equal(petStates.deepseek.sleeping, false)
+  await galleryToggle.click()
+  await gallery.getByRole('button', { name: '转圈眼' }).click()
+  await checkPose('error')
+  assert.equal(petStates.deepseek.mood, 'idle', 'Previewing must not change the active companion')
+  for (const width of [560, 375, 320]) {
+    await page.setViewportSize({ width, height: 820 })
+    const overflow = await page.locator('.dvp-vtab-content, .dvp-desktop, .dvp-pet-card, .dvp-pet-tools, .dvp-pet-options, .dvp-pet-gallery, .dvp-pose-grid').evaluateAll(nodes =>
+      nodes.filter(n => n.scrollWidth > n.clientWidth + 2).map(n => n.className))
+    assert.deepEqual(overflow, [], 'Desktop pet overflow at ' + width + 'px')
+    assert.equal(await page.locator('.dvp-pet-shortcut').getAttribute('aria-label'), '管理桌宠')
+  }
+  await capture('desktop-pet-gallery-narrow')
+  await galleryToggle.click()
+  await capture('desktop-pet-narrow')
+  await page.setViewportSize({ width: 1120, height: 860 })
+  await toggle('小澜', false)
+  await countPets(2)
+  assert.equal(petStops, 1)
+  await toggle('小澜', true)
+  await countPets(3)
+  assert.equal(petStarts, 4)
+  assert.equal(petStates.deepseek.size, 220)
+  petEvents.cat({ type: 'hide' }) // Same message as the native right-click menu.
+  await countPets(2)
+  assert.equal(petStops, 2)
+  assert.deepEqual(Object.keys(petStates).sort(), ['deepseek', 'penguin'])
+  petExits.penguin()
+  await choose('咕咕嘎嘎')
+  await countPets(1)
+  await pet.getByRole('alert').waitFor()
+  await petButton('重新启动').click()
+  await countPets(2)
+  assert.equal(await pet.getByRole('alert').count(), 0)
+  assert.equal(petStates.penguin.calm, true)
+  assert.equal(petStarts, 5)
+  await toggle('小澜', false)
+  await toggle('咕咕嘎嘎', false)
+  await countPets(0)
+  assert.equal(petStops, 5)
+  await button('关闭').click()
+  await button('设置').click()
+  await button('桌面挂件').click()
+  await countPets(0)
+  await button('关闭').click()
   await button('团队任务').click()
   await button('机器人设置').click()
   await button('获取二维码').click()
@@ -257,9 +437,22 @@ try {
       nodes.filter(n => n.scrollWidth > n.clientWidth + 2).map(n => n.className))
     assert.deepEqual(overflow, [], 'Overflow at ' + width + 'px: ' + overflow.join(','))
   }
-  assert.deepEqual(errors, [])
   assert.equal(await page.getByRole('alert').count(), 0)
-  console.log('Browser UI passed: profiles, knowledge, isolated notes, simulated WeChat, plan editing, handoff, review, result, dark and narrow layouts. Screenshots in dist/ui-preview/.')
+  // Local pet actions should stay available before DSH has any model configured.
+  hasProvider = false
+  await page.reload()
+  await button('管理桌宠').click()
+  await countPets(0)
+  await toggle('耄耋', true)
+  await countPets(1)
+  await pet.getByText('本地指令', { exact: true }).waitFor()
+  assert.equal(petStates.cat.model, '')
+  await petButton('专注 25 分钟').click()
+  await endFocus.waitFor()
+  await toggle('耄耋', false)
+  await countPets(0)
+  assert.deepEqual(errors, [])
+  console.log('Browser UI passed: profiles, knowledge, three desktop pets with and without a model, isolated notes, simulated WeChat, plan editing, handoff, review, result, dark and narrow layouts. Screenshots in dist/ui-preview/.')
 } finally {
   await browser?.close(); host.dispose(); server.closeAllConnections(); await new Promise((resolve) => server.close(resolve))
   await rm(probe, { force: true })

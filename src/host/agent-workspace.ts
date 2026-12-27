@@ -78,7 +78,7 @@ function profile(name: string, persona = ''): AgentProfile {
   return { id: uuid(), name, persona, libraryIds: [], turns: [], memories: [], excludedEvidence: [], summary: '', summaryThrough: 0,
     windowTokens: 8192, reserveTokens: 1400, memoryDays: 90, distillMinutes: 10, digestThrough: 0, profile: [], usage: freshUsage() }
 }
-async function atomic(file: string, value: unknown) {
+export async function atomic(file: string, value: unknown) {
   await mkdir(dirname(file), { recursive: true })
   const temporary = file + '.' + uuid() + '.tmp'
   await writeFile(temporary, JSON.stringify(value), { flag: 'wx', encoding: 'utf8' })

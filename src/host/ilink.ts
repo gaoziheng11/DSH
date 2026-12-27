@@ -50,7 +50,7 @@ export interface BotApi {
 }
 
 export class SessionExpired extends Error {}
-const info = { channel_version: '2.4.10', bot_agent: 'DSH-Voice-Pet/0.18.0' }
+const info = { channel_version: '2.4.10', bot_agent: 'DSH-Voice-Pet/0.19.1' }
 
 export function createIlink(http: typeof fetch = fetch): BotApi {
   async function request<T>(origin: string, path: string, signal: AbortSignal, timeout: number,

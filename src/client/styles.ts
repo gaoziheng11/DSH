@@ -1,3 +1,5 @@
+import { desktopPetStyles } from './desktop-pet-styles'
+
 export const styles = `
 .dvp {
   --paper: #f4f5fb; --card: #fff; --inset: #f0f2fc; --ink: #1e2440;
@@ -402,4 +404,5 @@ export const styles = `
 @container pet (max-width:366px) {
   .dvp-composer-actions .dvp-icon,.dvp-logo { display:none; }
 }
+${desktopPetStyles}
 `
