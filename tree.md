@@ -14,6 +14,8 @@
 
 想先了解手动录音，从面板的 `finish` 进入，再看 [voice-audio.ts](src/client/voice-audio.ts) 和 [voice-turn-api.ts](src/client/voice-turn-api.ts)。人格和记忆在 [agent-workspace.ts](src/host/agent-workspace.ts)。聊天自动调用工具先读 [voice-routes.ts](src/host/voice-routes.ts) 和 [native-work.ts](src/host/native-work.ts)。
 
+研究 0.21.0 陪伴模式，先对照 [共享设置](src/shared/companion.ts) 和 [陪伴面板](src/client/Companion.tsx)，再看 [宿主管理](src/host/companion.ts)、[活动处理](src/host/activity.ts) 和 [Windows 窗口助手](windows/Glance.cs)。桌宠休闲和快捷方式整理使用各自的入口，详见[开发手册](docs/development.md)。
+
 ## 文件树
 
 ~~~text
@@ -32,13 +34,44 @@ dsh_plg/
 │   ├── en.json
 │   └── zh.json
 ├── assets/
+│   ├── xiaolan/
+│   │   ├── manifest.json
+│   │   └── sprites/
 │   ├── silero_vad.onnx
 │   └── SILERO-VAD-LICENSE
 ├── docs/
+│   ├── agent-workspace.md
+│   ├── agent-workspace-plan.md
 │   ├── dsh-agent-integration.md
+│   ├── streaming.md
+│   ├── team.md
 │   └── development.md
+├── windows/
+│   ├── Glance.cs
+│   ├── PetHost.cs
+│   ├── PetWindow.cs
+│   ├── PetChat.cs
+│   ├── PetLeisure.cs
+│   ├── PetArt.cs
+│   ├── CatArt.cs
+│   ├── PenguinArt.cs
+│   └── DeepSeekArt.cs
 ├── scripts/
 │   ├── build.mjs
+│   ├── build-glance.mjs
+│   ├── build-pet.mjs
+│   ├── GlanceFixtures.cs
+│   ├── PetFixtures.cs
+│   ├── companion-smoke.mjs
+│   ├── continuous-smoke.mjs
+│   ├── markdown-smoke.mjs
+│   ├── package-smoke.mjs
+│   ├── pet-smoke.mjs
+│   ├── streaming-smoke.mjs
+│   ├── team-smoke.mjs
+│   ├── tidy-smoke.mjs
+│   ├── workspace-smoke.mjs
+│   ├── workspace-ui-smoke.mjs
 │   ├── work-smoke.mjs
 │   ├── setup-models.mjs
 │   └── smoke.mjs
@@ -48,6 +81,16 @@ dsh_plg/
     │   ├── VoicePetPanel.tsx
     │   ├── AccelerationSettings.tsx
     │   ├── AgentSettings.tsx
+    │   ├── Companion.tsx
+    │   ├── companion-styles.ts
+    │   ├── DesktopTidy.tsx
+    │   ├── DesktopPet.tsx
+    │   ├── desktop-pet-styles.ts
+    │   ├── PetArt.tsx
+    │   ├── TeamBar.tsx
+    │   ├── TeamEditor.tsx
+    │   ├── PlanEditor.tsx
+    │   ├── WorkspacePanel.tsx
     │   ├── VoiceConversation.tsx
     │   ├── DshPrompt.tsx
     │   ├── WorkBar.tsx
@@ -56,7 +99,7 @@ dsh_plg/
     │   ├── Markdown.tsx
     │   ├── markdown-render.ts
     │   ├── syntax.ts
-    │   ├── Markdown.tsx
+    │   ├── streaming-api.ts
     │   ├── audio-check.ts
     │   ├── continuous-voice.ts
     │   ├── microphone-worklet.js
@@ -68,12 +111,28 @@ dsh_plg/
     ├── host/
     │   ├── index.ts
     │   ├── agent.ts
+    │   ├── agent-workspace.ts
+    │   ├── activity.ts
+    │   ├── companion.ts
+    │   ├── desktop-pet.ts
+    │   ├── desktop-tidy.ts
+    │   ├── team.ts
+    │   ├── team-intent.ts
+    │   ├── team-jobs.ts
+    │   ├── team-planner.ts
+    │   ├── knowledge-worker.ts
+    │   ├── node-runtime.ts
+    │   ├── retrieval.ts
+    │   ├── reveal-route.ts
+    │   ├── workspace-routes.ts
     │   ├── deepseek-speech.ts
     │   ├── http.ts
     │   ├── listen-routes.ts
     │   ├── model-files.json
     │   ├── speech-cuda.ts
+    │   ├── streaming-asr-routes.ts
     │   ├── streaming-device.ts
+    │   ├── streaming-output.ts
     │   ├── speech-process.ts
     │   ├── speech-worker.ts
     │   ├── dsh-interactions.ts
@@ -82,6 +141,12 @@ dsh_plg/
     │   ├── voice-routes.ts
     │   └── wave.ts
     └── shared/
+        ├── companion.ts
+        ├── desktop-pet.ts
+        ├── desktop-tidy.ts
+        ├── local-path.ts
+        ├── team.ts
+        ├── workspace.ts
         └── contract.ts
 ~~~
 
@@ -106,12 +171,19 @@ dsh_plg/
 | [docs/dsh-agent-integration.md](docs/dsh-agent-integration.md) | 从 QQ 机器人借鉴 DSH 原生会话、工具调用与审批的接入方案 | 开发桌宠工作模式时 |
 | [docs/development.md](docs/development.md) | 本地开发、真实 DSH 安装联调、故障定位及下一阶段说明 | 联调方式或研发阶段变化时 |
 | [scripts/build.mjs](scripts/build.mjs) | 打包 Host 和客户端。前端包在运行时使用 DSH 提供的 React | 源码入口、产物路径或 DSH 客户端加载方式变化时 |
+| [build-glance.mjs](scripts/build-glance.mjs) 和 [GlanceFixtures.cs](scripts/GlanceFixtures.cs) | 编译 Windows 窗口助手，用虚构窗口与合成图像检验采样和文字识别 | 改 Windows API、OCR 语言、隐私过滤或编译引用时 |
+| [companion-smoke.mjs](scripts/companion-smoke.mjs) | 离线验证陪伴模式 | 改采样、提示、活动记录、读屏或主代理隔离时 |
+| [tidy-smoke.mjs](scripts/tidy-smoke.mjs) | 注入模拟桌面，在临时目录测试整理与撤销 | 改移动前检查、确认机制或撤销记录时 |
+| [build-pet.mjs](scripts/build-pet.mjs)、[PetFixtures.cs](scripts/PetFixtures.cs) 和 [pet-smoke.mjs](scripts/pet-smoke.mjs) | 编译桌宠、离屏绘制、模拟进程通信 | 改桌宠动作、空闲模式或设置持久化时 |
 | [scripts/setup-models.mjs](scripts/setup-models.mjs) | 下载、校验和解包本机模型 | 更新模型下载流程时 |
 | [scripts/work-smoke.mjs](scripts/work-smoke.mjs) | 用模拟宿主和真实临时目录检查会话隔离、恢复、工具边界及草稿拦截 | 修改工作模式后 |
 | [scripts/smoke.mjs](scripts/smoke.mjs) | 快速检查 Host 状态路由和卸载、客户端包注册、侧栏点击与面板渲染 | 修改经过这些边界的行为时 |
 | [src/client/index.ts](src/client/index.ts) | DSH 客户端入口，注册侧栏控制和主面板 | 增加面板入口或更改侧栏行为时 |
 | [src/client/VoicePetPanel.tsx](src/client/VoicePetPanel.tsx) | React 面板，渲染按钮、状态和错误，发出 Host 检查请求 | 改用户能看到和点击的内容时 |
 | [src/client/VoiceConversation.tsx](src/client/VoiceConversation.tsx) | 管理模型与思考等级选择、两种语音模式、设置、字幕与播报状态 | 改语音对话流程和交互时 |
+| [Companion.tsx](src/client/Companion.tsx) 和 [companion-styles.ts](src/client/companion-styles.ts) | 管理陪伴设置、活动概览、读屏预览与解读 | 改陪伴面板或权限说明时 |
+| [DesktopTidy.tsx](src/client/DesktopTidy.tsx) | 手动预览整理或撤销，逐项勾选并确认 | 改快捷方式清单、选择或确认交互时 |
+| [DesktopPet.tsx](src/client/DesktopPet.tsx) 和 [desktop-pet-styles.ts](src/client/desktop-pet-styles.ts) | 三只桌宠的设置、预览、空闲选项与提醒 | 改桌宠面板时 |
 | [src/client/AccelerationSettings.tsx](src/client/AccelerationSettings.tsx) | 显示设备、安装状态和上次 ASR/TTS 使用的后端 | 修改本机加速设置时 |
 | [src/client/AgentSettings.tsx](src/client/AgentSettings.tsx) | 编辑、保存或恢复人格提示词 | 改人格设置表单时 |
 | [src/client/Markdown.tsx](src/client/Markdown.tsx) | 聊天气泡的 Markdown 渲染组件，外链新标签页打开 | 修改消息渲染时 |
@@ -132,9 +204,14 @@ dsh_plg/
 | [src/client/voice-turn-api.ts](src/client/voice-turn-api.ts) | 调用转写、模型回复和取消接口，并合并分段文字 | 修改识别请求、合并规则或取消交互时 |
 | [src/client/voice-audio.ts](src/client/voice-audio.ts) | 录制音频、生成 PCM 和播放 WAV | 改录音格式、重采样或播放实现时 |
 | [src/host/index.ts](src/host/index.ts) | DSH Host 入口，装配和清理本地 HTTP 路由 | 接会话、模型或其他 Host 功能时 |
-| [team.ts](src/host/team.ts) 和 [team-jobs.ts](src/host/team-jobs.ts) | 语音交接、任务摘要、并行执行和微信确认 | 调整派工与进度查询时 |
-| [TeamBar.tsx](src/client/TeamBar.tsx) 和 [TeamEditor.tsx](src/client/TeamEditor.tsx) | 团队任务、连接状态和子代理设置 | 调整团队面板时 |
-| [wechat.ts](src/host/wechat.ts) 和 [windows](windows) | 本机微信窗口、无障碍控件、OCR 和消息校验 | 调整直连方式时 |
+| [companion.ts](src/host/companion.ts) 和 [activity.ts](src/host/activity.ts) | 陪伴采样与活动处理、读屏和对话衔接 | 改采样间隔、活动分类、记录与分享范围时 |
+| [windows/Glance.cs](windows/Glance.cs) | 查询合规的窗口应用名，单次读取前台窗口文字 | 改窗口筛选、空闲判断或 OCR 时 |
+| [desktop-tidy.ts](src/host/desktop-tidy.ts) | 预览、核验一次性确认、移动快捷方式、记录撤销信息 | 改分组、路径校验与撤销时 |
+| [desktop-pet.ts](src/host/desktop-pet.ts) 和 [PetWindow.cs](windows/PetWindow.cs) | 桌宠进程管理、设置和窗口行为 | 改桌宠状态、命令与通知时 |
+| [windows/PetLeisure.cs](windows/PetLeisure.cs) | 本机空闲判断、打盹和接星星动画 | 改自动休闲条件、轮次和绘制时 |
+| [team.ts](src/host/team.ts) 和 [team-jobs.ts](src/host/team-jobs.ts) | 语音交接、任务摘要和并行执行 | 调整派工与进度查询时 |
+| [TeamBar.tsx](src/client/TeamBar.tsx) 和 [TeamEditor.tsx](src/client/TeamEditor.tsx) | 团队任务、语义开关和子代理设置 | 调整团队面板时 |
+| [team-intent.ts](src/host/team-intent.ts) | 团队语义判断、成员校验和超时处理 | 调整切换提示词和输入范围时 |
 | [src/host/agent.ts](src/host/agent.ts) | 保存人格和聊天记录，在缺少原生服务时提供简单对话和时钟工具 | 改对话上下文、人格存储或 Agent 工具时 |
 | [src/host/deepseek-speech.ts](src/host/deepseek-speech.ts) | DeepSeek ASR/TTS HTTP 接入和 DSH 凭据引用 | 改云端语音接口、超时或错误信息时 |
 | [src/host/http.ts](src/host/http.ts) | 限制路由请求来源和大小，统一读取请求与发送 JSON | 修改路由请求规则时 |
@@ -150,6 +227,7 @@ dsh_plg/
 | [src/host/work-files.ts](src/host/work-files.ts) | 校验所选 Windows 工作目录 | 改目录选择条件时 |
 | [src/host/voice-routes.ts](src/host/voice-routes.ts) | 提供模型列表、思考等级、转写、整轮文本、取消、TTS 和 Agent 接口 | 改模型选择、错误处理或对话顺序时 |
 | [src/shared/contract.ts](src/shared/contract.ts) | Host 和客户端共享的常量与接口类型 | 修改双方都要使用的路由或数据字段时 |
+| [companion.ts](src/shared/companion.ts)、[desktop-pet.ts](src/shared/desktop-pet.ts) 和 [desktop-tidy.ts](src/shared/desktop-tidy.ts) | 陪伴、独立桌宠与快捷方式整理的接口类型和选项 | 修改状态、选项和请求响应时 |
 
 ## 自动生成的内容
 
@@ -163,4 +241,6 @@ dsh_plg/
 | `dist/client.js` | `npm run build` 生成的客户端入口，DSH 的客户端模块加载器加载它 |
 | `dist/microphone.js` | `npm run build` 生成的实时麦克风 AudioWorklet 脚本 |
 | `dist/speech-worker.js` | `npm run build` 生成的本机语音推理子进程入口 |
-| `dsh-voice-pet-0.15.1.tgz` | `npm pack` 生成的安装归档，改版本后文件名也会变化 |
+| `dist/glance.exe` | 窗口助手，单次调用结束后退出 |
+| `dist/desktop-pet.exe` | Windows WPF 桌宠，按角色启动独立进程 |
+| `dsh-voice-pet-0.21.0.tgz` | `npm pack` 生成的安装归档，改版本后文件名也会变化 |

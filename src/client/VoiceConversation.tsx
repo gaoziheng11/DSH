@@ -16,6 +16,7 @@ import { TeamBar, postTeam, useTeam } from './TeamBar'
 import { SettingsDrawer } from './SettingsDrawer'
 import { Markdown } from './Markdown'
 import { Icon, PetArt } from './PetArt'
+import { CompanionShortcut, CompanionTip, useCompanion } from './Companion'
 import { PetShortcut, useDesktopPet } from './DesktopPet'
 
 type Phase = 'idle' | 'opening' | ContinuousPhase
@@ -73,7 +74,7 @@ export function VoiceConversation({ disabled, onActiveChange }: ConversationProp
   const composer = useRef<HTMLInputElement>(null)
   const [notice, setNotice] = useState('')
   const [settingsOpen, setSettingsOpen] = useState(false)
-  const [settingsTab, setSettingsTab] = useState<'team' | 'bot' | 'pet'>()
+  const [settingsTab, setSettingsTab] = useState<'team' | 'pet' | 'companion'>()
   const [continuous, setContinuous] = useState(false)
   const [interrupt, setInterrupt] = useState(() => {
     try {
@@ -136,6 +137,7 @@ export function VoiceConversation({ disabled, onActiveChange }: ConversationProp
   }, [requested, attempt])
 
   const provider = catalog?.provider ?? ''
+  const companion = useCompanion(catalog?.agentId, provider, model)
   const pet = useDesktopPet(catalog?.agentId, provider, model,
     phase === 'speaking' ? 'speaking' : phase === 'processing' ? 'thinking'
     : phase === 'recording' || phase === 'listening' ? 'listening' : 'idle')
@@ -244,6 +246,7 @@ export function VoiceConversation({ disabled, onActiveChange }: ConversationProp
         setAsides(previous => previous.some(item => item.id === answer.id) ? previous : [...previous.slice(-29), entry])
       }
       void team.refresh()
+      void companion.refresh()
       return
     }
     setResult(answer)
@@ -427,13 +430,13 @@ export function VoiceConversation({ disabled, onActiveChange }: ConversationProp
   const dshEffort = effortOptions.find(({ id }) => id === selection?.options?.defaultEffort)
   const dshDefault = dshEffort ? '跟随 DSH（' + effortLabel(dshEffort) + '）' : '跟随 DSH'
   const recordingManual = phase === 'recording' && active.current?.kind === 'manual'
-  function openSettings(tab?: 'team' | 'bot' | 'pet') {
+  function openSettings(tab?: 'team' | 'pet' | 'companion') {
     setSettingsTab(tab)
     setSettingsOpen(true)
   }
   function configureTeam() { openSettings('team') }
   function planMode() {
-    if (!team.view?.members.some(m => m.kind !== 'wechat')) { configureTeam(); return }
+    if (!team.view?.members.length) { configureTeam(); return }
     setPlanning(!planning)
     composer.current?.focus()
   }
@@ -465,6 +468,7 @@ export function VoiceConversation({ disabled, onActiveChange }: ConversationProp
           </button>
           <span className="dvp-tag">{speech.asr === 'local' ? '本机识别' : speech.asr === 'deepseek' ? '云端识别' : '文字输入'}</span>
           <span className="dvp-tag">{speech.tts === 'local' ? '本机播报' : speech.tts === 'deepseek' ? '云端播报' : '文字回复'}</span>
+          <CompanionShortcut control={companion} open={() => openSettings('companion')} />
           <PetShortcut pet={pet} onClick={() => openSettings('pet')} />
           <button type="button" onClick={() => openSettings()}><Icon name="settings" />设置</button>
         </div>
@@ -472,10 +476,10 @@ export function VoiceConversation({ disabled, onActiveChange }: ConversationProp
 
       <div className="dvp-chat">
         {team.view && <TeamBar key={team.view.owner} view={team.view} disabled={!ready || controlsDisabled}
-          connectionDisabled={controlsDisabled} onConnectionChanged={() => setCatalog(prev => prev && ({ ...prev, teamEnabled: true }))}
-          configure={configureTeam} configureBot={() => openSettings('bot')} refresh={team.refresh}
+          configure={configureTeam} refresh={team.refresh}
           say={text => void sendText(text)} />}
         <div className="dvp-chat-main">
+        <CompanionTip control={companion} />
         {pet.actionError && !settingsOpen && <p role="alert" className="dvp-error">桌面挂件 · {pet.actionError}</p>}
         {team.error && <p role="alert" className="dvp-error">{team.error}</p>}
         {projectsOpen && catalog?.agentId && <WorkBar defaultCwd={catalog.defaultCwd} key={catalog.agentId} agentId={catalog.agentId}
@@ -575,7 +579,7 @@ export function VoiceConversation({ disabled, onActiveChange }: ConversationProp
         </div>
       </div>
 
-      <SettingsDrawer pet={pet} open={settingsOpen} initialTab={settingsTab} onClose={() => setSettingsOpen(false)}
+      <SettingsDrawer companion={companion} pet={pet} open={settingsOpen} initialTab={settingsTab} onClose={() => setSettingsOpen(false)}
         speech={speech} availability={catalog?.speech} onSpeech={changeSpeech}
         onCredential={(value) => setCatalog((previous) => previous && ({ ...previous, speech: { ...previous.speech, ...value } }))}
         catalog={catalog} provider={provider} model={model}

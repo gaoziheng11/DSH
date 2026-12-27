@@ -1,9 +1,10 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react'
-import { PET_IDS, PET_NAMES, PET_PATH, XIAOLAN_POSES, type PetId, type PetOverview, type PetView } from '../shared/desktop-pet'
+import { PET_IDS, PET_NAMES, PET_PATH, PET_IDLE_MINUTES, PET_IDLE_MODES, XIAOLAN_POSES,
+  type PetId, type PetOverview, type PetView } from '../shared/desktop-pet'
 import { getJson, describeError } from './panel-api'
 
 type Mood = 'idle' | 'listening' | 'thinking' | 'speaking'
-type Options = Partial<Pick<PetView, 'enabled' | 'size' | 'topmost' | 'calm' | 'reminders' | 'sleeping'>>
+type Options = Partial<Pick<PetView, 'enabled' | 'size' | 'topmost' | 'calm' | 'reminders' | 'sleeping' | 'idleMode' | 'idleMinutes'>>
 type Command = ({ action: 'settings'; petId: PetId; provider?: string; model?: string } & Options)
   | { action: 'select' | 'home'; petId: PetId }
   | { action: 'focus'; petId: PetId; enabled: boolean }
@@ -127,7 +128,7 @@ export function PetShortcut({ pet, onClick }: { pet: Controls; onClick(): void }
 
 const clock = (seconds: number) => [Math.floor(seconds / 60), seconds % 60].map(n => String(n).padStart(2, '0')).join(':')
 const flags = [
-  ['topmost', '窗口置顶'], ['calm', '减少动效'], ['reminders', '任务提醒'],
+  ['topmost', '窗口置顶'], ['calm', '减少动效'], ['reminders', '任务与陪伴提醒'],
 ] as const
 
 const poses = Object.entries(XIAOLAN_POSES)
@@ -191,6 +192,24 @@ function PetOptions({ pet, petId, view }: { pet: Controls; petId: PetId; view: P
         <input type="checkbox" checked={view[key]} disabled={busy}
           onChange={e => void settings(petId, { [key]: e.currentTarget.checked })} />{label}
       </label>)}</div>
+      <div className="dvp-pet-idle">
+        <label>空闲时
+          <select aria-label="空闲行为" value={view.idleMode} disabled={busy}
+            onChange={e => void settings(petId, { idleMode: e.currentTarget.value as PetView['idleMode'] })}>
+            {Object.entries(PET_IDLE_MODES).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+          </select>
+        </label>
+        {view.idleMode !== 'keep' && <label>等待
+          <select aria-label="空闲时长" value={view.idleMinutes} disabled={busy}
+            onChange={e => void settings(petId, { idleMinutes: Number(e.currentTarget.value) })}>
+            {PET_IDLE_MINUTES.map(n => <option key={n} value={n}>{n} 分钟</option>)}
+          </select>
+        </label>}
+      </div>
+      <p className="dvp-muted">{view.idleMode === 'keep'
+        ? '保持原样时，桌宠不检查电脑是否空闲。'
+        : '仅在本机读取距上次键鼠操作的时长，恢复操作后自动结束。'}
+        {view.calm ? '减少动效时暂停游戏。' : '空闲时也可以右键让' + name + '玩一局接星星。'}</p>
     </div>
     <div className="dvp-pet-tools">
       {view.enabled && !view.running && <button type="button" disabled={busy}
@@ -209,7 +228,7 @@ function PetOptions({ pet, petId, view }: { pet: Controls; petId: PetId; view: P
       {!chatModel && <p className="dvp-muted">未选模型也能打开桌宠。双击后输入“你是谁”“开始专注”或“团队进度”试试。</p>}
       {view.enabled && pet.model && view.model !== pet.model &&
         <p className="dvp-muted">隐藏后重新显示{name}，即可切换到当前选择的模型。</p>}
-      <p className="dvp-muted">每只桌宠单独记住最近 6 轮模型对话。仅限文字聊天，不调用工具、不操作微信，也不会打开麦克风。</p>
+      <p className="dvp-muted">每只桌宠单独记住最近 6 轮模型对话。仅限文字聊天，不调用工具，也不会打开麦克风。</p>
     </div>
   </div>
 }

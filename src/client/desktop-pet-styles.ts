@@ -109,6 +109,14 @@ export const desktopPetStyles = `
 .dvp .dvp-pet-options input { margin:0; padding:0; width:16px; height:16px; min-height:0;
   accent-color:var(--tone); cursor:pointer; }
 .dvp .dvp-pet-options input[type=range] { flex:1; height:22px; min-width:44px; }
+.dvp .dvp-pet-options .dvp-pet-idle {
+  display:flex; gap:8px 16px; border-top:1px solid var(--line); padding-top:10px;
+}
+.dvp-pet-idle label { min-width:0; flex:1 1 auto; }
+.dvp .dvp-pet-idle select {
+  flex:1; min-width:0; width:auto; max-width:100%; padding:5px 6px; font-size:13px;
+  color:var(--ink); background:var(--card); border:1px solid var(--line); border-radius:8px;
+}
 .dvp-pet-chat { border-top:1px solid var(--line); padding-top:12px; }
 .dvp-pet-chat span { color:var(--teal); font-size:12px; }
 .dvp-pet-chat p { width:100%; }

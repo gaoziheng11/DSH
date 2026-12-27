@@ -91,7 +91,7 @@ namespace DshPet {
         }
 
         void DrawDeepSeek(DrawingContext d, double t, double age) {
-            string pose = Xiaolan.Pose(mood, age, calm);
+            string pose = mood == "game" ? GamePose(age) : Xiaolan.Pose(mood, age, calm);
             lastSprite = pose;
             var frame = Xiaolan.Frame(pose);
             var box = frame.bounds;

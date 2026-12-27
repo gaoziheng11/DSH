@@ -6,7 +6,7 @@ import { fork, type ChildProcess } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import type { AgentTurn } from '../shared/contract'
 import { isCloudVoice, isLocalVoice } from '../shared/contract'
-import { MAX_NOTES, pending, specialties, spokenKey, type Member, type Specialty } from '../shared/team'
+import { MAX_NOTES, pending, specialties, spokenKey, type Member, type Specialty, type TeamConfig } from '../shared/team'
 import type { AgentProfile, ContextUsage, Library, MemoryEntry, KnowledgeSource, SavedTurn, WorkspaceView } from '../shared/workspace'
 import { SearchIndex, estimateTokens, truncateTokens } from './retrieval'
 import { nodeExecutable } from './node-runtime'
@@ -23,7 +23,7 @@ const maxDistillBatches = 5
 /** 上下文凑不出一次最小请求时抛出，由路由转成用户能看懂的提示。 */
 export class ContextBudgetError extends Error {}
 export type LlmComplete = (options: {
-  provider: string; model: string; system: string; user: string; maxTokens: number; signal: AbortSignal
+  provider: string; model: string; system: string; user: string; maxTokens: number; signal: AbortSignal; fast?: boolean
 }) => Promise<string>
 
 interface DigestResult {
@@ -78,6 +78,45 @@ function profile(name: string, persona = ''): AgentProfile {
   return { id: uuid(), name, persona, libraryIds: [], turns: [], memories: [], excludedEvidence: [], summary: '', summaryThrough: 0,
     windowTokens: 8192, reserveTokens: 1400, memoryDays: 90, distillMinutes: 10, digestThrough: 0, profile: [], usage: freshUsage() }
 }
+
+// 旧微信数据只随所属主代理的本地文件保存，不能进入实时团队、任务历史、模型上下文或面板。
+type RetiredSettings = Partial<Record<'wechat' | 'background' | 'tray' | 'notifications', boolean>>
+interface RetiredWechat {
+  settings?: RetiredSettings
+  members?: unknown[]
+  jobs?: unknown[]
+}
+function detachWechat(p: AgentProfile & { retiredWechat?: RetiredWechat }) {
+  const retired = p.retiredWechat ?? {}
+  delete p.retiredWechat
+  const isWechat = (item: { kind: string }) => item.kind === 'wechat'
+  if (p.team) {
+    const team = p.team as TeamConfig & RetiredSettings
+    for (const key of ['wechat', 'background', 'tray', 'notifications'] as const) {
+      if (!Object.hasOwn(team, key)) continue
+      retired.settings ??= {}
+      retired.settings[key] = team[key]
+      delete team[key]
+    }
+    team.members = team.members.filter(member => {
+      if (!isWechat(member)) return true
+      retired.members ??= []
+      retired.members.push(member)
+      return false
+    })
+    team.semanticRouting ??= true
+  }
+  if (p.jobs) p.jobs = p.jobs.filter(job => {
+    // 机器人也能将任务交给普通成员。此类任务的结果不能复用为本地成员记忆。
+    const remote = Object.hasOwn(job, 'botBinding') || job.memberId?.startsWith('bot-')
+    if (!isWechat(job) && !remote && !['sending', 'review', 'submitted', 'uncertain'].includes(job.status)) return true
+    retired.jobs ??= []
+    retired.jobs.push(job)
+    return false
+  })
+  return Object.keys(retired).length ? retired : undefined
+}
+
 export async function atomic(file: string, value: unknown) {
   await mkdir(dirname(file), { recursive: true })
   const temporary = file + '.' + uuid() + '.tmp'
@@ -137,6 +176,7 @@ export class AgentWorkspace {
   private index = new Map<string, SearchIndex<{ libraryId: string; fileId: string; name: string }>>()
   private historyIndex = new Map<string, SearchIndex<{ id: string }>>()
   private archiving = new Set<string>()
+  private retiredWechat = new WeakMap<AgentProfile, RetiredWechat>()
   readonly ready = this.load()
   constructor() { void this.ready.catch((error) => { this.error = String(error) }) }
 
@@ -151,6 +191,10 @@ export class AgentWorkspace {
         return json(join(this.dataRoot, 'agents', id + '.json'))
       }))
       if (this.profiles.some((p) => !p || !Array.isArray(p.turns) || !Array.isArray(p.memories))) throw new Error('Agent 数据缺失。')
+      for (const p of this.profiles) {
+        const retired = detachWechat(p)
+        if (retired) this.retiredWechat.set(p, retired)
+      }
       this.activeId = manifest.activeId
       this.libraryRoot = manifest.libraryRoot
       this.libraries = manifest.libraries
@@ -170,7 +214,7 @@ export class AgentWorkspace {
       // A restarted host cannot know the outcome of a side effect. Never replay it.
       for (const job of p.jobs ?? []) {
         if (!pending(job.status)) continue
-        job.status = job.status === 'sending' ? 'uncertain' : 'interrupted'
+        job.status = 'interrupted'
         job.step = '上次运行中断，请核对实际结果。'
         job.updated = Date.now()
       }
@@ -205,7 +249,7 @@ export class AgentWorkspace {
     const root = this.dataRoot
     const manifest = JSON.stringify({ version: 1, activeId: this.activeId, agentIds: this.profiles.map((p) => p.id),
       libraryRoot: this.libraryRoot, libraries: this.libraries.map(({ files, ...rest }) => rest) })
-    const profiles = this.profiles.map((p) => [p.id, JSON.stringify(p)] as const)
+    const profiles = this.profiles.map((p) => [p.id, JSON.stringify({ ...p, retiredWechat: this.retiredWechat.get(p) })] as const)
     this.writing = this.writing.catch(() => {}).then(async () => {
       for (const [id, contents] of profiles) await atomic(join(root, 'agents', id + '.json'), JSON.parse(contents))
       await atomic(join(root, 'workspace.json'), JSON.parse(manifest))
@@ -577,23 +621,17 @@ export class AgentWorkspace {
       throw new Error('还有子代理任务未结束。请先处理或取消任务，再切换主代理或迁移数据。')
     switch (data.action) {
       case 'team-settings': {
-        if (typeof data.wakeWord !== 'string' || data.wakeWord.length > 20 || typeof data.wechat !== 'boolean'
-          || (data.wakeWord.trim() && !spokenKey(data.wakeWord))) throw new Error('唤醒词或微信设置无效。')
+        const semanticRouting = data.semanticRouting === undefined ? p.team?.semanticRouting ?? true : data.semanticRouting
+        if (typeof data.wakeWord !== 'string' || data.wakeWord.length > 20 || typeof semanticRouting !== 'boolean'
+          || (data.wakeWord.trim() && !spokenKey(data.wakeWord))) throw new Error('唤醒词或语义切换设置无效。')
         if (p.team?.members.some(member => spokenKey(member.name) === spokenKey(String(data.wakeWord))))
           throw new Error('唤醒词不能与子代理名字重复。')
-        const tray = data.wechat && (data.tray ?? p.team?.tray) === true
-        const notifications = tray && (data.notifications ?? p.team?.notifications) === true
-        if ((!data.wechat || tray !== !!p.team?.tray || notifications !== !!p.team?.notifications)
-            && p.team?.wechat && p.jobs?.some(job => job.kind === 'wechat' && pending(job.status)))
-          throw new Error('请先处理或取消微信任务。')
-        const background = data.background === undefined ? p.team?.background : data.background
-        p.team = { members: p.team?.members ?? [], wakeWord: data.wakeWord.trim(), wechat: data.wechat,
-          background: data.wechat && background === true, tray, notifications }
+        p.team = { members: p.team?.members ?? [], wakeWord: data.wakeWord.trim(), semanticRouting }
         break
       }
       case 'save-member':
       case 'remove-member': {
-        const team = p.team ?? { members: [], wakeWord: '', wechat: false }
+        const team = p.team ?? { members: [], wakeWord: '', semanticRouting: true }
         const old = team.members.find(m => m.id === data.id)
         if (!old && (data.id !== undefined || data.action === 'remove-member')) throw new Error('找不到这个子代理。')
         if (old && p.jobs?.some(job => job.memberId === old.id && pending(job.status))) throw new Error('该子代理还有任务待处理。')
@@ -612,7 +650,7 @@ export class AgentWorkspace {
         const notes = data.notes ?? old?.notes ?? ''
         if (typeof notes !== 'string' || notes.length > MAX_NOTES) throw new Error('子代理记忆过长。')
         const member: Member = { id: old?.id ?? uuid(), name, kind: data.kind as Specialty, duty: requiredText(data.duty, 1200),
-          notes: data.kind === 'wechat' ? '' : notes.trim(), recallLast: (data.recallLast ?? old?.recallLast) !== false,
+          notes: notes.trim(), recallLast: (data.recallLast ?? old?.recallLast) !== false,
           persona: data.persona.trim(), localVoice: data.localVoice, cloudVoice: data.cloudVoice }
         if (old) Object.assign(old, member)
         else team.members.push(member)

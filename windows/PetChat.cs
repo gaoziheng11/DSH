@@ -190,6 +190,12 @@ namespace DshPet {
                 Placement = System.Windows.Controls.Primitives.PlacementMode.MousePoint };
             AddOption(menu, chatting ? "收起聊天" : "和" + petName + "聊天", "\uE8BD", () => SetChat(!chatting));
             AddOption(menu, trick, "\uE734", Perform);
+            if (!calm && CanRelax(true)) {
+                // Opening the menu counts as input, which can stop an automatic
+                // round before the click. Keep the command tied to its label.
+                bool start = gameUntil == 0;
+                AddOption(menu, start ? "玩一局接星星" : "收起接星星", "\uE7C1", () => SetGame(start));
+            }
             if (petId == "deepseek") {
                 AddOption(menu, "转个身", "\uE7AD", TurnAround);
                 AddOption(menu, "递杯茶", "\uE8A3", OfferTea);

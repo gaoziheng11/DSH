@@ -23,7 +23,7 @@ namespace DshPet {
             if (petId=="deepseek") RenderOptions.SetBitmapScalingMode(this, BitmapScalingMode.HighQuality);
             timer = new DispatcherTimer(DispatcherPriority.Background, Dispatcher);
             timer.Tick += delegate {
-                if (petId=="deepseek") {
+                if (petId=="deepseek" && mood!="game") {
                     // A still pose needs no redraw between sprite changes.
                     if (XiaolanNeedsFrame(time.Elapsed.TotalSeconds-since)) InvalidateVisual();
                     return;
@@ -38,11 +38,12 @@ namespace DshPet {
         }
 
         void UpdateClock() {
-            if (calm || frozen || !IsLoaded || !IsVisible || (petId=="deepseek" && !Xiaolan.Animated(mood))) {
+            if (calm || frozen || !IsLoaded || !IsVisible || (petId=="deepseek" && mood!="game" && !Xiaolan.Animated(mood))) {
                 timer.Stop(); time.Stop(); return;
             }
             int ms = mood=="sleep" ? 120 : mood=="idle" && petId!="penguin" ? 55 : 40;
             if (petId=="deepseek") ms = mood=="sleep" ? 160 : mood=="idle" ? 80 : 50;
+            if (mood=="game") ms = 33;
             if (timer.Interval.TotalMilliseconds != ms) timer.Interval = TimeSpan.FromMilliseconds(ms);
             if (!timer.IsEnabled) { time.Start(); timer.Start(); }
         }
@@ -125,10 +126,15 @@ namespace DshPet {
             double age=calm ? .48 : frozen ? frame : Math.Max(0,now-since);
             Move(d,(ActualWidth-size)/2,(ActualHeight-size)/2);
             Scale(d,size/240,size/240);
+            if (mood=="game") DrawGame(d,t,age);
+            else DrawCharacter(d,t,age);
+            d.Pop(); d.Pop();
+        }
+
+        void DrawCharacter(DrawingContext d, double t, double age) {
             if (petId=="cat") DrawCat(d,t,age);
             else if (petId=="penguin") DrawPenguin(d,t,age);
             else DrawDeepSeek(d,t,age);
-            d.Pop(); d.Pop();
         }
 
         double Blink(double t) {
